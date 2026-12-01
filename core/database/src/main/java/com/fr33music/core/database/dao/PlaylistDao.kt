@@ -211,6 +211,9 @@ interface PlaylistDao {
     @Query("UPDATE playlists SET parentPlaylistId = :newParentId WHERE parentPlaylistId = :oldParentId")
     suspend fun reparentSubPlaylists(oldParentId: Long, newParentId: Long?)
 
+    @Query("UPDATE playlists SET parentPlaylistId = :parentId WHERE id = :playlistId")
+    suspend fun updateParentPlaylistId(playlistId: Long, parentId: Long?)
+
     @Query("DELETE FROM playlist_songs WHERE playlistId IN (:ids)")
     suspend fun deletePlaylistSongsByIds(ids: List<Long>)
 

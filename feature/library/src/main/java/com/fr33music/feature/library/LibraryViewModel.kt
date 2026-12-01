@@ -569,6 +569,8 @@ class LibraryViewModel @Inject constructor(
                     playlists = allPlaylists.map { p ->
                         val pSongs = playlistDao.getSongsForPlaylistSync(p.id)
                         PlaylistExportDto(
+                            id = p.id,
+                            parentPlaylistId = p.parentPlaylistId,
                             name = p.name,
                             thumbnailUrl = p.thumbnailUrl,
                             playlistThumbnailUrl = p.thumbnailUrl,
@@ -697,17 +699,33 @@ class LibraryViewModel @Inject constructor(
                     }
 
                     val existingPlaylists = playlistDao.getAllPlaylistsSync()
+                    val oldIdToNewId = mutableMapOf<Long, Long>()
+                    val importedPlaylistPairs = mutableListOf<Pair<PlaylistExportDto, Long>>()
+
+                    // Primera pasada: insertar todas las playlists (padres e hijos) y sus canciones
                     for (p in fullBackup.playlists) {
                         val playlistName = p.name.trim().ifEmpty { "Playlist Importada" }
-                        val thumb = p.playlistThumbnailUrl?.takeIf { it.isNotBlank() }
-                            ?: p.thumbnailUrl?.takeIf { it.isNotBlank() }
-                        val existingPlaylist = existingPlaylists.firstOrNull { it.name.equals(playlistName, ignoreCase = true) }
+                        val thumb = p.playlistThumbnailUrl?.takeIf { isValidImageUrl(it) }
+                            ?: p.thumbnailUrl?.takeIf { isValidImageUrl(it) }
+                        val existingPlaylist = if (p.parentPlaylistId == null) {
+                            existingPlaylists.firstOrNull {
+                                it.parentPlaylistId == null && it.name.equals(playlistName, ignoreCase = true)
+                            }
+                        } else {
+                            null
+                        }
                         val playlistId = existingPlaylist?.id ?: playlistDao.insertPlaylist(
                             PlaylistEntity(
                                 name = playlistName,
-                                thumbnailUrl = thumb
+                                thumbnailUrl = thumb,
+                                parentPlaylistId = null
                             )
                         )
+                        if (p.id != null) {
+                            oldIdToNewId[p.id!!] = playlistId
+                        }
+                        importedPlaylistPairs.add(p to playlistId)
+
                         if (existingPlaylist != null && existingPlaylist.thumbnailUrl.isNullOrBlank() && !thumb.isNullOrBlank()) {
                             playlistDao.updatePlaylistThumbnail(existingPlaylist.id, thumb)
                         }
@@ -717,7 +735,7 @@ class LibraryViewModel @Inject constructor(
                             val videoId = trackDto.videoId.trim()
                             if (videoId.isEmpty()) continue
 
-                            val thumbUrl = trackDto.thumbnailUrl?.takeIf { it.isNotBlank() }
+                            val thumbUrl = trackDto.thumbnailUrl?.takeIf { isValidImageUrl(it) }
                                 ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
                             val existingTrack = trackDao.getTrackSync(videoId)
                             if (existingTrack == null) {
@@ -754,6 +772,15 @@ class LibraryViewModel @Inject constructor(
                                     addedAt = System.currentTimeMillis()
                                 )
                             )
+                        }
+                    }
+
+                    // Segunda pasada: restaurar relaciones parentPlaylistId con los IDs generados por Room
+                    for ((dto, newId) in importedPlaylistPairs) {
+                        val oldParentId = dto.parentPlaylistId ?: continue
+                        val mappedParentId = oldIdToNewId[oldParentId]
+                        if (mappedParentId != null && mappedParentId != newId) {
+                            playlistDao.updateParentPlaylistId(newId, mappedParentId)
                         }
                     }
 
@@ -820,6 +847,8 @@ class LibraryViewModel @Inject constructor(
                     playlists = allPlaylists.map { p ->
                         val songs = playlistDao.getSongsForPlaylistSync(p.id)
                         PlaylistExportDto(
+                            id = p.id,
+                            parentPlaylistId = p.parentPlaylistId,
                             name = p.name,
                             thumbnailUrl = p.thumbnailUrl,
                             tracks = songs.map { s ->
@@ -890,14 +919,23 @@ class LibraryViewModel @Inject constructor(
                     throw IllegalStateException("No se encontraron playlists válidas en el archivo.")
                 }
 
+                val oldIdToNewId = mutableMapOf<Long, Long>()
+                val importedPlaylistPairs = mutableListOf<Pair<PlaylistExportDto, Long>>()
+
+                // Primera pasada: insertar todas las playlists y sus canciones
                 for (p in playlistsToImport) {
                     val playlistName = p.name.trim().ifEmpty { "Playlist Importada" }
                     val newPlaylistId = playlistDao.insertPlaylist(
                         PlaylistEntity(
                             name = playlistName,
-                            thumbnailUrl = (p.playlistThumbnailUrl ?: p.thumbnailUrl)?.takeIf { it.isNotBlank() }
+                            thumbnailUrl = (p.playlistThumbnailUrl ?: p.thumbnailUrl)?.takeIf { isValidImageUrl(it) },
+                            parentPlaylistId = null
                         )
                     )
+                    if (p.id != null) {
+                        oldIdToNewId[p.id!!] = newPlaylistId
+                    }
+                    importedPlaylistPairs.add(p to newPlaylistId)
 
                     for (trackDto in p.tracks) {
                         val videoId = trackDto.videoId.trim()
@@ -963,6 +1001,15 @@ class LibraryViewModel @Inject constructor(
                     }
                 }
 
+                // Segunda pasada: restaurar relaciones parentPlaylistId con los IDs generados por Room
+                for ((dto, newId) in importedPlaylistPairs) {
+                    val oldParentId = dto.parentPlaylistId ?: continue
+                    val mappedParentId = oldIdToNewId[oldParentId]
+                    if (mappedParentId != null && mappedParentId != newId) {
+                        playlistDao.updateParentPlaylistId(newId, mappedParentId)
+                    }
+                }
+
                 val msg = if (playlistsToImport.size == 1) {
                     "Playlist '${playlistsToImport.first().name}' importada con éxito (${playlistsToImport.first().tracks.size} canciones)"
                 } else {
@@ -981,6 +1028,47 @@ class LibraryViewModel @Inject constructor(
         viewModelScope.launch {
             tracks.forEach { track ->
                 downloadRepository.download(track)
+            }
+        }
+    }
+
+    fun mergeArtistsList(sourceArtists: List<String>, targetArtist: String) {
+        val trimmedTarget = targetArtist.trim()
+        if (trimmedTarget.isEmpty() || sourceArtists.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            for (source in sourceArtists) {
+                if (!source.equals(trimmedTarget, ignoreCase = true)) {
+                    libraryRepository.mergeArtists(source, trimmedTarget)
+                }
+            }
+        }
+    }
+
+    fun deleteArtistsList(artists: List<String>) {
+        if (artists.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            for (artist in artists) {
+                libraryRepository.deleteArtist(artist)
+            }
+        }
+    }
+
+    fun mergePlaylistsList(sourcePlaylistIds: List<Long>, targetPlaylistId: Long) {
+        if (sourcePlaylistIds.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            for (sourceId in sourcePlaylistIds) {
+                if (sourceId != targetPlaylistId) {
+                    libraryRepository.mergePlaylists(sourceId, targetPlaylistId)
+                }
+            }
+        }
+    }
+
+    fun deletePlaylistsList(playlistIds: List<Long>) {
+        if (playlistIds.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            for (id in playlistIds) {
+                libraryRepository.deletePlaylist(id)
             }
         }
     }

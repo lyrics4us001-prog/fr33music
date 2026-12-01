@@ -34,6 +34,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CallMerge
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CreateNewFolder
@@ -55,6 +56,7 @@ import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlaylistAdd
 import androidx.compose.material.icons.filled.QueueMusic
+import androidx.compose.material.icons.filled.RadioButtonUnchecked
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
@@ -73,6 +75,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -128,6 +131,14 @@ fun LibraryScreen(
     var showBulkDeleteConfirm by remember { mutableStateOf(false) }
     var selectedTracks by remember { mutableStateOf<Map<String, Track>>(emptyMap()) }
     val isSelectionMode = selectedTracks.isNotEmpty()
+    var selectedArtists by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val isArtistSelectionMode = selectedArtists.isNotEmpty()
+    var selectedPlaylists by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    val isPlaylistSelectionMode = selectedPlaylists.isNotEmpty()
+    var showBulkArtistMergeDialog by remember { mutableStateOf(false) }
+    var showBulkArtistDeleteConfirm by remember { mutableStateOf(false) }
+    var showBulkPlaylistMergeDialog by remember { mutableStateOf(false) }
+    var showBulkPlaylistDeleteConfirm by remember { mutableStateOf(false) }
     var artistToDelete by remember { mutableStateOf<String?>(null) }
     var artistToRename by remember { mutableStateOf<String?>(null) }
     var artistToMerge by remember { mutableStateOf<String?>(null) }
@@ -139,6 +150,8 @@ fun LibraryScreen(
 
     LaunchedEffect(uiState.selectedTab, uiState.selectedArtist, uiState.selectedPlaylistId) {
         selectedTracks = emptyMap()
+        selectedArtists = emptySet()
+        selectedPlaylists = emptySet()
     }
 
     val context = LocalContext.current
@@ -204,20 +217,23 @@ fun LibraryScreen(
     }
 
     // Interceptar botón atrás físico para volver de la vista de detalle o salir de selección
-    BackHandler(enabled = isSelectionMode) {
+    val anySelectionMode = isSelectionMode || isArtistSelectionMode || isPlaylistSelectionMode
+    BackHandler(enabled = anySelectionMode) {
         selectedTracks = emptyMap()
+        selectedArtists = emptySet()
+        selectedPlaylists = emptySet()
     }
-    BackHandler(enabled = uiState.selectedArtist != null && !isSelectionMode) {
+    BackHandler(enabled = uiState.selectedArtist != null && !anySelectionMode) {
         viewModel.selectArtist(null)
     }
-    BackHandler(enabled = uiState.selectedPlaylistId != null && !isSelectionMode) {
+    BackHandler(enabled = uiState.selectedPlaylistId != null && !anySelectionMode) {
         viewModel.navigateBackPlaylist()
     }
 
     var isRootSearchVisible by remember { mutableStateOf(false) }
     var rootSearchQuery by remember { mutableStateOf("") }
 
-    BackHandler(enabled = isRootSearchVisible && !isSelectionMode && uiState.selectedArtist == null && uiState.selectedPlaylistId == null) {
+    BackHandler(enabled = isRootSearchVisible && !anySelectionMode && uiState.selectedArtist == null && uiState.selectedPlaylistId == null) {
         isRootSearchVisible = false
         rootSearchQuery = ""
     }
@@ -239,6 +255,20 @@ fun LibraryScreen(
                     selectedTracks = visible.map { it.toDomain() }.associateBy { it.trackId }
                 },
                 onCancel = { selectedTracks = emptyMap() }
+            )
+        } else if (isArtistSelectionMode && uiState.selectedArtist == null) {
+            GroupSelectionTopBar(
+                selectedCountText = "${selectedArtists.size} ${if (selectedArtists.size == 1) "seleccionado" else "seleccionados"}",
+                onCancel = { selectedArtists = emptySet() },
+                onMerge = { showBulkArtistMergeDialog = true },
+                onDelete = { showBulkArtistDeleteConfirm = true }
+            )
+        } else if (isPlaylistSelectionMode && uiState.selectedPlaylistId == null) {
+            GroupSelectionTopBar(
+                selectedCountText = "${selectedPlaylists.size} ${if (selectedPlaylists.size == 1) "seleccionada" else "seleccionadas"}",
+                onCancel = { selectedPlaylists = emptySet() },
+                onMerge = { showBulkPlaylistMergeDialog = true },
+                onDelete = { showBulkPlaylistDeleteConfirm = true }
             )
         } else {
         Row(
@@ -326,7 +356,7 @@ fun LibraryScreen(
         }
         }
 
-        if (isRootSearchVisible && !isSelectionMode && uiState.selectedArtist == null && uiState.selectedPlaylistId == null) {
+        if (isRootSearchVisible && !anySelectionMode && uiState.selectedArtist == null && uiState.selectedPlaylistId == null) {
             val placeholderText = when (uiState.selectedTab) {
                 LibraryTab.ARTISTS -> "Buscar artistas..."
                 LibraryTab.PLAYLISTS -> "Buscar playlists..."
@@ -383,7 +413,7 @@ fun LibraryScreen(
         }
 
         // Chips de las pestañas: Artistas, Playlists, Todas las canciones
-        if (!isSelectionMode) {
+        if (!anySelectionMode) {
             LazyRow(
                 modifier = Modifier.fillMaxWidth(),
                 contentPadding = PaddingValues(horizontal = Fr33Spacing.large),
@@ -530,9 +560,25 @@ fun LibraryScreen(
                         } else {
                             LazyColumn(modifier = Modifier.fillMaxSize()) {
                                 items(filteredArtists, key = { it.name }) { artistItem ->
+                                    val isSelected = selectedArtists.contains(artistItem.name)
                                     ArtistRow(
                                         artist = artistItem,
-                                        onClick = { viewModel.selectArtist(artistItem.name) },
+                                        isSelectionMode = isArtistSelectionMode,
+                                        isSelected = isSelected,
+                                        onClick = {
+                                            if (isArtistSelectionMode) {
+                                                selectedArtists = if (isSelected) {
+                                                    selectedArtists - artistItem.name
+                                                } else {
+                                                    selectedArtists + artistItem.name
+                                                }
+                                            } else {
+                                                viewModel.selectArtist(artistItem.name)
+                                            }
+                                        },
+                                        onLongClick = {
+                                            selectedArtists = selectedArtists + artistItem.name
+                                        },
                                         onDelete = { artistToDelete = artistItem.name },
                                         onRename = { artistToRename = artistItem.name },
                                         onMerge = { artistToMerge = artistItem.name },
@@ -673,9 +719,25 @@ fun LibraryScreen(
                             } else {
                                 LazyColumn(modifier = Modifier.fillMaxSize()) {
                                     items(filteredPlaylists, key = { it.id }) { playlist ->
+                                        val isSelected = selectedPlaylists.contains(playlist.id)
                                         PlaylistRow(
                                             playlist = playlist,
-                                            onClick = { viewModel.selectPlaylist(playlist.id, playlist.name) },
+                                            isSelectionMode = isPlaylistSelectionMode,
+                                            isSelected = isSelected,
+                                            onClick = {
+                                                if (isPlaylistSelectionMode) {
+                                                    selectedPlaylists = if (isSelected) {
+                                                        selectedPlaylists - playlist.id
+                                                    } else {
+                                                        selectedPlaylists + playlist.id
+                                                    }
+                                                } else {
+                                                    viewModel.selectPlaylist(playlist.id, playlist.name)
+                                                }
+                                            },
+                                            onLongClick = {
+                                                selectedPlaylists = selectedPlaylists + playlist.id
+                                            },
                                             onRename = { playlistToRename = Pair(playlist.id, playlist.name) },
                                             onChangeCover = {
                                                 playlistForCoverChange = playlist.id
@@ -1019,6 +1081,188 @@ fun LibraryScreen(
             confirmButton = {},
             dismissButton = {
                 TextButton(onClick = { subPlaylistToMerge = null }) {
+                    Text("Cancelar", color = ColorTextSecondary)
+                }
+            },
+            containerColor = ColorSurface
+        )
+    }
+
+    // Diálogo para combinar (Merge) múltiples artistas seleccionados
+    if (showBulkArtistMergeDialog && selectedArtists.isNotEmpty()) {
+        val allArtistsList = uiState.artists
+        AlertDialog(
+            onDismissRequest = { showBulkArtistMergeDialog = false },
+            title = { Text(text = "Combinar ${selectedArtists.size} artistas en...", color = ColorTextPrimary) },
+            text = {
+                if (allArtistsList.isEmpty()) {
+                    Text("No hay artistas disponibles.", color = ColorTextSecondary)
+                } else {
+                    LazyColumn(modifier = Modifier.fillMaxWidth()) {
+                        items(allArtistsList, key = { it.name }) { target ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        viewModel.mergeArtistsList(selectedArtists.toList(), target.name)
+                                        Toast.makeText(
+                                            context,
+                                            "Artistas combinados en \"${target.name}\"",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                        selectedArtists = emptySet()
+                                        showBulkArtistMergeDialog = false
+                                    }
+                                    .padding(vertical = Fr33Spacing.medium, horizontal = Fr33Spacing.small),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                TrackThumbnail(
+                                    thumbnailUrl = target.thumbnailUrl,
+                                    trackId = target.firstTrackId,
+                                    contentDescription = target.name,
+                                    size = 36.dp,
+                                    isCircular = true,
+                                    fallbackIcon = Icons.Default.Person
+                                )
+                                Spacer(modifier = Modifier.width(Fr33Spacing.medium))
+                                Column {
+                                    Text(text = target.name, color = ColorTextPrimary, style = Fr33Typography.bodyLarge)
+                                    Text(
+                                        text = "${target.trackCount} ${if (target.trackCount == 1) "canción" else "canciones"}",
+                                        color = ColorTextSecondary,
+                                        style = Fr33Typography.bodySmall
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showBulkArtistMergeDialog = false }) {
+                    Text("Cancelar", color = ColorTextSecondary)
+                }
+            },
+            containerColor = ColorSurface
+        )
+    }
+
+    // Diálogo para eliminar múltiples artistas seleccionados
+    if (showBulkArtistDeleteConfirm && selectedArtists.isNotEmpty()) {
+        val count = selectedArtists.size
+        AlertDialog(
+            onDismissRequest = { showBulkArtistDeleteConfirm = false },
+            title = { Text(text = "Eliminar artistas", color = ColorTextPrimary) },
+            text = {
+                Text(
+                    text = "¿Eliminar $count ${if (count == 1) "artista" else "artistas"} y todas sus canciones guardadas?",
+                    color = ColorTextSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.deleteArtistsList(selectedArtists.toList())
+                        selectedArtists = emptySet()
+                        showBulkArtistDeleteConfirm = false
+                    }
+                ) {
+                    Text("Eliminar", color = ColorError)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBulkArtistDeleteConfirm = false }) {
+                    Text("Cancelar", color = ColorTextSecondary)
+                }
+            },
+            containerColor = ColorSurface
+        )
+    }
+
+    // Diálogo para combinar (Merge) múltiples playlists seleccionadas
+    if (showBulkPlaylistMergeDialog && selectedPlaylists.isNotEmpty()) {
+        val candidates = uiState.allPlaylists.filter { !selectedPlaylists.contains(it.id) }
+            .ifEmpty { uiState.allPlaylists }
+        AlertDialog(
+            onDismissRequest = { showBulkPlaylistMergeDialog = false },
+            title = { Text(text = "Combinar ${selectedPlaylists.size} playlists en...", color = ColorTextPrimary) },
+            text = {
+                if (candidates.isEmpty()) {
+                    Text("No hay otras playlists disponibles.", color = ColorTextSecondary)
+                } else {
+                    LazyColumn(modifier = Modifier.fillMaxWidth()) {
+                        items(candidates, key = { it.id }) { target ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        viewModel.mergePlaylistsList(selectedPlaylists.toList(), target.id)
+                                        Toast.makeText(
+                                            context,
+                                            "Playlists combinadas en \"${target.name}\"",
+                                            Toast.LENGTH_SHORT
+                                        ).show()
+                                        selectedPlaylists = emptySet()
+                                        showBulkPlaylistMergeDialog = false
+                                    }
+                                    .padding(vertical = Fr33Spacing.medium, horizontal = Fr33Spacing.small),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = if (target.parentPlaylistId != null) Icons.Default.Folder else Icons.AutoMirrored.Filled.QueueMusic,
+                                    contentDescription = null,
+                                    tint = ColorPrimary
+                                )
+                                Spacer(modifier = Modifier.width(Fr33Spacing.medium))
+                                Column {
+                                    Text(text = target.name, color = ColorTextPrimary, style = Fr33Typography.bodyLarge)
+                                    Text(
+                                        text = "${target.songCount} ${if (target.songCount == 1) "canción" else "canciones"}",
+                                        color = ColorTextSecondary,
+                                        style = Fr33Typography.bodySmall
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showBulkPlaylistMergeDialog = false }) {
+                    Text("Cancelar", color = ColorTextSecondary)
+                }
+            },
+            containerColor = ColorSurface
+        )
+    }
+
+    // Diálogo para eliminar múltiples playlists seleccionadas
+    if (showBulkPlaylistDeleteConfirm && selectedPlaylists.isNotEmpty()) {
+        val count = selectedPlaylists.size
+        AlertDialog(
+            onDismissRequest = { showBulkPlaylistDeleteConfirm = false },
+            title = { Text(text = "Eliminar playlists", color = ColorTextPrimary) },
+            text = {
+                Text(
+                    text = "¿Eliminar $count ${if (count == 1) "playlist" else "playlists"}? Tus canciones seguirán en la biblioteca.",
+                    color = ColorTextSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.deletePlaylistsList(selectedPlaylists.toList())
+                        selectedPlaylists = emptySet()
+                        showBulkPlaylistDeleteConfirm = false
+                    }
+                ) {
+                    Text("Eliminar", color = ColorError)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBulkPlaylistDeleteConfirm = false }) {
                     Text("Cancelar", color = ColorTextSecondary)
                 }
             },
@@ -1519,23 +1763,42 @@ private fun EditTrackInfoDialog(
     )
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PlaylistRow(
     playlist: PlaylistWithSongCount,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false,
     onClick: () -> Unit,
+    onLongClick: () -> Unit = {},
     onRename: () -> Unit,
     onChangeCover: () -> Unit,
     onDelete: () -> Unit
 ) {
     var showMenu by remember { mutableStateOf(false) }
+    val bgColor = if (isSelected) ColorPrimary.copy(alpha = 0.16f) else androidx.compose.ui.graphics.Color.Transparent
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .background(bgColor)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
             .padding(horizontal = Fr33Spacing.large, vertical = Fr33Spacing.medium),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        if (isSelectionMode) {
+            Icon(
+                imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                contentDescription = if (isSelected) "Seleccionada" else "No seleccionada",
+                tint = if (isSelected) ColorPrimary else ColorTextSecondary,
+                modifier = Modifier.size(24.dp)
+            )
+            Spacer(modifier = Modifier.width(Fr33Spacing.medium))
+        }
+
         TrackThumbnail(
             thumbnailUrl = playlist.thumbnailUrl,
             contentDescription = playlist.name,
@@ -1563,22 +1826,23 @@ private fun PlaylistRow(
             )
         }
 
-        IconButton(onClick = onDelete) {
-            Icon(
-                imageVector = Icons.Default.Delete,
-                contentDescription = "Eliminar playlist",
-                tint = ColorTextTertiary
-            )
-        }
-
-        Box {
-            IconButton(onClick = { showMenu = true }) {
+        if (!isSelectionMode) {
+            IconButton(onClick = onDelete) {
                 Icon(
-                    imageVector = Icons.Default.MoreVert,
-                    contentDescription = "Más opciones",
-                    tint = ColorTextSecondary
+                    imageVector = Icons.Default.Delete,
+                    contentDescription = "Eliminar playlist",
+                    tint = ColorTextTertiary
                 )
             }
+
+            Box {
+                IconButton(onClick = { showMenu = true }) {
+                    Icon(
+                        imageVector = Icons.Default.MoreVert,
+                        contentDescription = "Más opciones",
+                        tint = ColorTextSecondary
+                    )
+                }
 
             DropdownMenu(
                 expanded = showMenu,
@@ -1630,6 +1894,7 @@ private fun PlaylistRow(
                     }
                 )
             }
+        }
         }
     }
 }
@@ -2179,24 +2444,43 @@ private fun PlaylistDetailView(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun ArtistRow(
     artist: ArtistItem,
+    isSelectionMode: Boolean = false,
+    isSelected: Boolean = false,
     onClick: () -> Unit,
+    onLongClick: () -> Unit = {},
     onDelete: () -> Unit,
     onRename: () -> Unit,
     onMerge: () -> Unit,
     onChangeCover: () -> Unit
 ) {
     var showMenu by remember { mutableStateOf(false) }
+    val bgColor = if (isSelected) ColorPrimary.copy(alpha = 0.16f) else androidx.compose.ui.graphics.Color.Transparent
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .background(bgColor)
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
             .padding(horizontal = Fr33Spacing.large, vertical = Fr33Spacing.medium),
         verticalAlignment = Alignment.CenterVertically
     ) {
+        if (isSelectionMode) {
+            Icon(
+                imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                contentDescription = if (isSelected) "Seleccionado" else "No seleccionado",
+                tint = if (isSelected) ColorPrimary else ColorTextSecondary,
+                modifier = Modifier.size(24.dp)
+            )
+            Spacer(modifier = Modifier.width(Fr33Spacing.medium))
+        }
+
         TrackThumbnail(
             thumbnailUrl = artist.thumbnailUrl,
             trackId = artist.firstTrackId,
@@ -2226,22 +2510,23 @@ private fun ArtistRow(
             )
         }
 
-        IconButton(onClick = onDelete) {
-            Icon(
-                imageVector = Icons.Default.Delete,
-                contentDescription = "Eliminar",
-                tint = ColorTextTertiary
-            )
-        }
-
-        Box {
-            IconButton(onClick = { showMenu = true }) {
+        if (!isSelectionMode) {
+            IconButton(onClick = onDelete) {
                 Icon(
-                    imageVector = Icons.Default.MoreVert,
-                    contentDescription = "Más opciones",
-                    tint = ColorTextSecondary
+                    imageVector = Icons.Default.Delete,
+                    contentDescription = "Eliminar",
+                    tint = ColorTextTertiary
                 )
             }
+
+            Box {
+                IconButton(onClick = { showMenu = true }) {
+                    Icon(
+                        imageVector = Icons.Default.MoreVert,
+                        contentDescription = "Más opciones",
+                        tint = ColorTextSecondary
+                    )
+                }
 
             DropdownMenu(
                 expanded = showMenu,
@@ -2293,6 +2578,68 @@ private fun ArtistRow(
                     }
                 )
             }
+        }
+        }
+    }
+}
+
+@Composable
+private fun GroupSelectionTopBar(
+    selectedCountText: String,
+    onCancel: () -> Unit,
+    onMerge: () -> Unit,
+    onDelete: () -> Unit
+) {
+    Surface(
+        color = ColorSurface,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Fr33Spacing.small, vertical = Fr33Spacing.small),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onCancel) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Cancelar selección",
+                        tint = ColorTextPrimary
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(Fr33Spacing.small))
+
+                Text(
+                    text = selectedCountText,
+                    style = Fr33Typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = ColorTextPrimary,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                TextButton(onClick = onMerge) {
+                    Icon(
+                        imageVector = Icons.Default.CallMerge,
+                        contentDescription = "Combinar",
+                        tint = ColorPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Combinar", color = ColorPrimary, style = Fr33Typography.labelLarge)
+                }
+
+                IconButton(onClick = onDelete) {
+                    Icon(
+                        imageVector = Icons.Default.Delete,
+                        contentDescription = "Eliminar seleccionados",
+                        tint = ColorError
+                    )
+                }
+            }
+            HorizontalDivider(color = ColorDivider, thickness = 0.5.dp)
         }
     }
 }
