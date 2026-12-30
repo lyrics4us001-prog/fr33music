@@ -90,6 +90,7 @@ import com.fr33music.core.designsystem.component.SelectionBottomBar
 import com.fr33music.core.designsystem.component.SelectionTopBar
 import com.fr33music.core.designsystem.component.TrackRow
 import com.fr33music.core.designsystem.component.TrackThumbnail
+import com.fr33music.core.designsystem.component.rememberPersistedLazyListState
 import com.fr33music.core.designsystem.theme.ColorBackground
 import com.fr33music.core.designsystem.theme.ColorDivider
 import com.fr33music.core.designsystem.theme.ColorError
@@ -172,6 +173,12 @@ fun SearchScreen(
         SearchChannelDetailView(
             channel = currentChannel,
             videos = channelVideos,
+            listState = rememberPersistedLazyListState(
+                viewKey = "channel_${currentChannel.channelId}",
+                itemCount = channelVideos.size,
+                getSavedPosition = viewModel::getScrollPosition,
+                onSavePosition = viewModel::saveScrollPosition
+            ),
             totalVideos = channelTotalVideos,
             isLoading = isLoadingChannel,
             isLoadingMore = isLoadingMoreChannel,
@@ -223,17 +230,15 @@ fun SearchScreen(
         SearchAlbumDetailView(
             album = currentAlbum,
             tracks = albumTracks,
+            listState = rememberPersistedLazyListState(
+                viewKey = "ext_playlist_${currentAlbum.url ?: currentAlbum.title}",
+                itemCount = albumTracks.size,
+                getSavedPosition = viewModel::getScrollPosition,
+                onSavePosition = viewModel::saveScrollPosition
+            ),
             isLoading = isLoadingAlbum,
             savedTrackIds = savedTrackIds,
-            initialScrollIndex = viewModel.albumScrollIndex,
-            initialScrollOffset = viewModel.albumScrollOffset,
-            onSaveState = { index, offset ->
-                viewModel.albumScrollIndex = index
-                viewModel.albumScrollOffset = offset
-            },
             onBack = {
-                viewModel.albumScrollIndex = 0
-                viewModel.albumScrollOffset = 0
                 viewModel.selectAlbum(null)
             },
             onTrackClick = { track, list, index ->
@@ -379,8 +384,17 @@ fun SearchScreen(
                     LoadingSkeleton(itemCount = 8)
                 }
                 is SearchUiState.LookingSuccess -> {
+                    val lookingTotalItems = state.result.videos.size +
+                        (if (state.result.channels.isNotEmpty()) 1 else 0) +
+                        (if (state.result.playlists.isNotEmpty()) 1 else 0)
                     LookingResultsView(
                         result = state.result,
+                        listState = rememberPersistedLazyListState(
+                            viewKey = "search_results",
+                            itemCount = lookingTotalItems,
+                            getSavedPosition = viewModel::getScrollPosition,
+                            onSavePosition = viewModel::saveScrollPosition
+                        ),
                         savedTrackIds = savedTrackIds,
                         isSelectionMode = isSelectionMode,
                         selectedTrackIds = selectedTracks.keys,
@@ -420,7 +434,16 @@ fun SearchScreen(
                     )
                 }
                 is SearchUiState.Success -> {
-                    LazyColumn(modifier = Modifier.fillMaxSize()) {
+                    val searchSuccessListState = rememberPersistedLazyListState(
+                        viewKey = "search_results",
+                        itemCount = state.tracks.size,
+                        getSavedPosition = viewModel::getScrollPosition,
+                        onSavePosition = viewModel::saveScrollPosition
+                    )
+                    LazyColumn(
+                        state = searchSuccessListState,
+                        modifier = Modifier.fillMaxSize()
+                    ) {
                         items(state.tracks, key = { it.trackId }) { track ->
                             val isSelected = selectedTracks.containsKey(track.trackId)
                             TrackRow(
@@ -590,6 +613,7 @@ fun SearchScreen(
 @Composable
 private fun LookingResultsView(
     result: LookingSearchResult,
+    listState: androidx.compose.foundation.lazy.LazyListState = rememberLazyListState(),
     savedTrackIds: Set<String>,
     isSelectionMode: Boolean = false,
     selectedTrackIds: Set<String> = emptySet(),
@@ -606,6 +630,7 @@ private fun LookingResultsView(
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(bottom = Fr33Spacing.extraLarge)
     ) {
@@ -838,6 +863,7 @@ private fun formatSubscriberCount(count: Long): String {
 private fun SearchChannelDetailView(
     channel: ChannelCard,
     videos: List<Track>,
+    listState: androidx.compose.foundation.lazy.LazyListState = rememberLazyListState(),
     totalVideos: Long? = null,
     isLoading: Boolean,
     isLoadingMore: Boolean,
@@ -862,8 +888,6 @@ private fun SearchChannelDetailView(
     onCancelSelection: () -> Unit = {},
     onBulkAddToFavorites: () -> Unit = {}
 ) {
-    val listState = rememberLazyListState()
-
     // Scroll infinito: solicitar más cuando el usuario esté a 3 elementos del final
     val shouldLoadMore = remember(videos.size, isLoading, isLoadingMore, isSearching, hasMore) {
         derivedStateOf {
@@ -1200,11 +1224,9 @@ private fun SearchChannelDetailView(
 private fun SearchAlbumDetailView(
     album: AlbumCard,
     tracks: List<Track>,
+    listState: androidx.compose.foundation.lazy.LazyListState = rememberLazyListState(),
     isLoading: Boolean,
     savedTrackIds: Set<String>,
-    initialScrollIndex: Int = 0,
-    initialScrollOffset: Int = 0,
-    onSaveState: (index: Int, offset: Int) -> Unit = { _, _ -> },
     onBack: () -> Unit,
     onTrackClick: (Track, List<Track>, Int) -> Unit,
     onPlayAll: (List<Track>, Boolean) -> Unit,
@@ -1225,13 +1247,6 @@ private fun SearchAlbumDetailView(
         else tracks.filter {
             it.title.contains(searchQuery, ignoreCase = true) ||
             it.artistName.contains(searchQuery, ignoreCase = true)
-        }
-    }
-    val listState = rememberLazyListState(initialScrollIndex, initialScrollOffset)
-
-    DisposableEffect(listState) {
-        onDispose {
-            onSaveState(listState.firstVisibleItemIndex, listState.firstVisibleItemScrollOffset)
         }
     }
 

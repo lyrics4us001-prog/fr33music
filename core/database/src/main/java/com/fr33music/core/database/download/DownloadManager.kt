@@ -10,6 +10,8 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
 import com.fr33music.core.data.AudioCacheManager
+import com.fr33music.core.data.CoverManager
+import com.fr33music.core.data.MobileDataWarningManager
 import com.fr33music.core.database.dao.AlbumDao
 import com.fr33music.core.database.dao.ArtistDao
 import com.fr33music.core.database.dao.DownloadDao
@@ -40,7 +42,9 @@ class DownloadManager @Inject constructor(
     private val trackDao: TrackDao,
     private val artistDao: ArtistDao,
     private val albumDao: AlbumDao,
-    private val audioCacheManager: AudioCacheManager
+    private val audioCacheManager: AudioCacheManager,
+    private val coverManager: CoverManager,
+    private val mobileDataWarningManager: MobileDataWarningManager
 ) : DownloadRepository {
 
     private val workManager = WorkManager.getInstance(context)
@@ -168,11 +172,17 @@ class DownloadManager @Inject constructor(
 
         if (existingDownload?.status == DownloadStatus.COMPLETED && fileValid) {
             Log.d(TAG, "La canción ${track.trackId} ya está descargada y completada. Omitiendo encolar en WorkManager.")
+            managerScope.launch {
+                coverManager.ensureBestThumbnailSaved(track.trackId, knownUrl = track.thumbnailUrl)
+            }
             return
         }
 
         if (fileValid) {
             Log.d(TAG, "Archivo ya existe en disco para ${track.trackId}: ${localFile!!.absolutePath}")
+            managerScope.launch {
+                coverManager.ensureBestThumbnailSaved(track.trackId, knownUrl = track.thumbnailUrl)
+            }
             downloadDao.updateStatus(
                 trackId = track.trackId,
                 status = DownloadStatus.COMPLETED,
@@ -192,6 +202,9 @@ class DownloadManager @Inject constructor(
         val promotedFile = audioCacheManager.promoteCachedToDownload(track.trackId)
         if (promotedFile != null && promotedFile.length() >= MIN_FILE_SIZE_BYTES) {
             Log.i(TAG, "Canción ${track.trackId} encontrada en caché temporal y promovida a descargas permanentes.")
+            managerScope.launch {
+                coverManager.ensureBestThumbnailSaved(track.trackId, knownUrl = track.thumbnailUrl)
+            }
             val format = if (promotedFile.name.endsWith(".opus", true)) "OPUS" else "M4A"
 
             val existingTrack = trackDao.getTrackSync(track.trackId)
@@ -242,7 +255,26 @@ class DownloadManager @Inject constructor(
             return
         }
 
-        // 2. Registrar o actualizar metadatos en TrackDao
+        // 2. Verificar advertencia de datos móviles antes de iniciar la descarga de red
+        if (mobileDataWarningManager.shouldWarnForTrack(track.trackId)) {
+            mobileDataWarningManager.requestConfirmation(
+                trackId = track.trackId,
+                trackTitle = track.title,
+                isDownload = true,
+                onContinue = {
+                    managerScope.launch {
+                        enqueueDownloadInternal(track)
+                    }
+                }
+            )
+            return
+        }
+
+        enqueueDownloadInternal(track)
+    }
+
+    private suspend fun enqueueDownloadInternal(track: Track) {
+        // Registrar o actualizar metadatos en TrackDao
         val existingTrack = trackDao.getTrackSync(track.trackId)
         if (existingTrack == null) {
             trackDao.insertTrack(

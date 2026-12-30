@@ -102,6 +102,7 @@ import com.fr33music.core.designsystem.component.SelectionBottomBar
 import com.fr33music.core.designsystem.component.SelectionTopBar
 import com.fr33music.core.designsystem.component.TrackRow
 import com.fr33music.core.designsystem.component.TrackThumbnail
+import com.fr33music.core.designsystem.component.rememberPersistedLazyListState
 import com.fr33music.core.designsystem.theme.ColorBackground
 import com.fr33music.core.designsystem.theme.ColorDivider
 import com.fr33music.core.designsystem.theme.ColorError
@@ -122,8 +123,10 @@ fun LibraryScreen(
     viewModel: LibraryViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val confirmBeforeDelete by viewModel.confirmBeforeDelete.collectAsStateWithLifecycle()
 
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
+    var playlistToDeleteConfirm by remember { mutableStateOf<Pair<Long, String>?>(null) }
     var parentPlaylistIdForNewSub by remember { mutableStateOf<Long?>(null) }
     var subPlaylistToMerge by remember { mutableStateOf<PlaylistWithSongCount?>(null) }
     var songForPlaylistDialog by remember { mutableStateOf<Track?>(null) }
@@ -261,14 +264,28 @@ fun LibraryScreen(
                 selectedCountText = "${selectedArtists.size} ${if (selectedArtists.size == 1) "seleccionado" else "seleccionados"}",
                 onCancel = { selectedArtists = emptySet() },
                 onMerge = { showBulkArtistMergeDialog = true },
-                onDelete = { showBulkArtistDeleteConfirm = true }
+                onDelete = {
+                    if (confirmBeforeDelete) {
+                        showBulkArtistDeleteConfirm = true
+                    } else {
+                        viewModel.deleteArtistsList(selectedArtists.toList())
+                        selectedArtists = emptySet()
+                    }
+                }
             )
         } else if (isPlaylistSelectionMode && uiState.selectedPlaylistId == null) {
             GroupSelectionTopBar(
                 selectedCountText = "${selectedPlaylists.size} ${if (selectedPlaylists.size == 1) "seleccionada" else "seleccionadas"}",
                 onCancel = { selectedPlaylists = emptySet() },
                 onMerge = { showBulkPlaylistMergeDialog = true },
-                onDelete = { showBulkPlaylistDeleteConfirm = true }
+                onDelete = {
+                    if (confirmBeforeDelete) {
+                        showBulkPlaylistDeleteConfirm = true
+                    } else {
+                        viewModel.deletePlaylistsList(selectedPlaylists.toList())
+                        selectedPlaylists = emptySet()
+                    }
+                }
             )
         } else {
         Row(
@@ -498,6 +515,12 @@ fun LibraryScreen(
                             artistName = selectedArtist,
                             thumbnailUrl = artistItem?.thumbnailUrl,
                             tracks = artistTracks,
+                            listState = rememberPersistedLazyListState(
+                                viewKey = "artist_$selectedArtist",
+                                itemCount = artistTracks.size,
+                                getSavedPosition = viewModel::getScrollPosition,
+                                onSavePosition = viewModel::saveScrollPosition
+                            ),
                             sortOrder = uiState.sortOrder,
                             onSortOrderSelected = viewModel::setSortOrder,
                             onBack = { viewModel.selectArtist(null) },
@@ -558,7 +581,16 @@ fun LibraryScreen(
                                 )
                             }
                         } else {
-                            LazyColumn(modifier = Modifier.fillMaxSize()) {
+                            val artistsListState = rememberPersistedLazyListState(
+                                viewKey = "lib_artists",
+                                itemCount = filteredArtists.size,
+                                getSavedPosition = viewModel::getScrollPosition,
+                                onSavePosition = viewModel::saveScrollPosition
+                            )
+                            LazyColumn(
+                                state = artistsListState,
+                                modifier = Modifier.fillMaxSize()
+                            ) {
                                 items(filteredArtists, key = { it.name }) { artistItem ->
                                     val isSelected = selectedArtists.contains(artistItem.name)
                                     ArtistRow(
@@ -579,7 +611,13 @@ fun LibraryScreen(
                                         onLongClick = {
                                             selectedArtists = selectedArtists + artistItem.name
                                         },
-                                        onDelete = { artistToDelete = artistItem.name },
+                                        onDelete = {
+                                            if (confirmBeforeDelete) {
+                                                artistToDelete = artistItem.name
+                                            } else {
+                                                viewModel.deleteArtist(artistItem.name)
+                                            }
+                                        },
                                         onRename = { artistToRename = artistItem.name },
                                         onMerge = { artistToMerge = artistItem.name },
                                         onChangeCover = {
@@ -608,6 +646,12 @@ fun LibraryScreen(
                             subPlaylists = uiState.subPlaylists,
                             tracks = playlistSongs,
                             recursiveTracks = uiState.playlistRecursiveSongs,
+                            listState = rememberPersistedLazyListState(
+                                viewKey = "playlist_$selectedPlaylistId",
+                                itemCount = uiState.subPlaylists.size + playlistSongs.size,
+                                getSavedPosition = viewModel::getScrollPosition,
+                                onSavePosition = viewModel::saveScrollPosition
+                            ),
                             sortOrder = uiState.sortOrder,
                             onSortOrderSelected = viewModel::setSortOrder,
                             onBack = { viewModel.navigateBackPlaylist() },
@@ -622,7 +666,14 @@ fun LibraryScreen(
                                 playlistCoverPickerLauncher.launch("image/*")
                             },
                             onMergeSubPlaylist = { sub -> subPlaylistToMerge = sub },
-                            onDeleteSubPlaylist = { id -> viewModel.deletePlaylist(id) },
+                            onDeleteSubPlaylist = { id ->
+                                if (confirmBeforeDelete) {
+                                    val subName = uiState.subPlaylists.firstOrNull { it.id == id }?.name ?: "sub-playlist"
+                                    playlistToDeleteConfirm = id to subName
+                                } else {
+                                    viewModel.deletePlaylist(id)
+                                }
+                            },
                             onExport = {
                                 val currentName = uiState.selectedPlaylistName ?: "Playlist"
                                 val safeName = currentName.replace(Regex("[^a-zA-Z0-9_-]"), "_")
@@ -717,7 +768,16 @@ fun LibraryScreen(
                                     )
                                 }
                             } else {
-                                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                                val playlistsListState = rememberPersistedLazyListState(
+                                    viewKey = "lib_playlists",
+                                    itemCount = filteredPlaylists.size,
+                                    getSavedPosition = viewModel::getScrollPosition,
+                                    onSavePosition = viewModel::saveScrollPosition
+                                )
+                                LazyColumn(
+                                    state = playlistsListState,
+                                    modifier = Modifier.fillMaxSize()
+                                ) {
                                     items(filteredPlaylists, key = { it.id }) { playlist ->
                                         val isSelected = selectedPlaylists.contains(playlist.id)
                                         PlaylistRow(
@@ -743,7 +803,13 @@ fun LibraryScreen(
                                                 playlistForCoverChange = playlist.id
                                                 playlistCoverPickerLauncher.launch("image/*")
                                             },
-                                            onDelete = { viewModel.deletePlaylist(playlist.id) }
+                                            onDelete = {
+                                                if (confirmBeforeDelete) {
+                                                    playlistToDeleteConfirm = playlist.id to playlist.name
+                                                } else {
+                                                    viewModel.deletePlaylist(playlist.id)
+                                                }
+                                            }
                                         )
                                         HorizontalDivider(
                                             color = ColorDivider,
@@ -867,7 +933,16 @@ fun LibraryScreen(
                                     )
                                 }
                             } else {
-                                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                                val allSongsListState = rememberPersistedLazyListState(
+                                    viewKey = "lib_all_songs",
+                                    itemCount = filteredEntities.size,
+                                    getSavedPosition = viewModel::getScrollPosition,
+                                    onSavePosition = viewModel::saveScrollPosition
+                                )
+                                LazyColumn(
+                                    state = allSongsListState,
+                                    modifier = Modifier.fillMaxSize()
+                                ) {
                                     items(filteredEntities, key = { it.id }) { trackEntity ->
                                     val domain = trackEntity.toDomain()
                                     val isSelected = selectedTracks.containsKey(domain.trackId)
@@ -1263,6 +1338,37 @@ fun LibraryScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showBulkPlaylistDeleteConfirm = false }) {
+                    Text("Cancelar", color = ColorTextSecondary)
+                }
+            },
+            containerColor = ColorSurface
+        )
+    }
+
+    // Diálogo para eliminar playlist o sub-playlist
+    if (playlistToDeleteConfirm != null) {
+        val (targetId, targetName) = playlistToDeleteConfirm!!
+        AlertDialog(
+            onDismissRequest = { playlistToDeleteConfirm = null },
+            title = { Text(text = "Eliminar playlist", color = ColorTextPrimary) },
+            text = {
+                Text(
+                    text = "¿Eliminar la playlist \"$targetName\"? Tus canciones seguirán en la biblioteca.",
+                    color = ColorTextSecondary
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.deletePlaylist(targetId)
+                        playlistToDeleteConfirm = null
+                    }
+                ) {
+                    Text("Eliminar", color = ColorError)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { playlistToDeleteConfirm = null }) {
                     Text("Cancelar", color = ColorTextSecondary)
                 }
             },
@@ -2027,6 +2133,7 @@ private fun PlaylistDetailView(
     subPlaylists: List<PlaylistWithSongCount> = emptyList(),
     tracks: List<TrackEntity>,
     recursiveTracks: List<TrackEntity> = tracks,
+    listState: androidx.compose.foundation.lazy.LazyListState = rememberLazyListState(),
     sortOrder: LibrarySortOrder = LibrarySortOrder.RECENTLY_ADDED,
     onSortOrderSelected: (LibrarySortOrder) -> Unit = {},
     onBack: () -> Unit,
@@ -2080,7 +2187,6 @@ private fun PlaylistDetailView(
     val playSourceDomainTracks = remember(isSubPlaylist, tracks, recursiveTracks) {
         (if (isSubPlaylist) tracks else recursiveTracks).map { it.toDomain() }
     }
-    val listState = rememberLazyListState()
 
     BackHandler(enabled = isSearchVisible && !isSelectionMode) {
         isSearchVisible = false
@@ -2708,6 +2814,7 @@ private fun ArtistDetailView(
     artistName: String,
     thumbnailUrl: String?,
     tracks: List<TrackEntity>,
+    listState: androidx.compose.foundation.lazy.LazyListState = rememberLazyListState(),
     sortOrder: LibrarySortOrder = LibrarySortOrder.RECENTLY_ADDED,
     onSortOrderSelected: (LibrarySortOrder) -> Unit = {},
     onBack: () -> Unit,
@@ -2731,7 +2838,6 @@ private fun ArtistDetailView(
     onBulkDelete: () -> Unit = {}
 ) {
     val domainTracks = tracks.map { it.toDomain() }
-    val listState = rememberLazyListState()
     var showTopMenu by remember { mutableStateOf(false) }
     var showSortDialog by remember { mutableStateOf(false) }
     var isSearchVisible by remember { mutableStateOf(false) }

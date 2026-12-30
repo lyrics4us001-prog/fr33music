@@ -23,6 +23,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Equalizer
+import androidx.compose.material.icons.filled.HighQuality
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.LayersClear
 import androidx.compose.material.icons.filled.Settings
@@ -33,10 +34,15 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -76,6 +82,14 @@ fun SettingsScreen(
     viewModel: SettingsViewModel = hiltViewModel()
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val warnOnMobileData by viewModel.warnOnMobileData.collectAsStateWithLifecycle()
+    val confirmBeforeDelete by viewModel.confirmBeforeDelete.collectAsStateWithLifecycle()
+    val autoDownloadOnAdd by viewModel.autoDownloadOnAdd.collectAsStateWithLifecycle()
+    val translationMode by viewModel.translationMode.collectAsStateWithLifecycle()
+    val translationApiKey by viewModel.translationApiKey.collectAsStateWithLifecycle()
+    val geniusApiToken by viewModel.geniusApiToken.collectAsStateWithLifecycle()
+    var apiKeyDraft by remember(translationApiKey) { mutableStateOf(translationApiKey) }
+    var geniusTokenDraft by remember(geniusApiToken) { mutableStateOf(geniusApiToken) }
     val context = LocalContext.current
     var showConfirmClearAudiosDialog by remember { mutableStateOf(false) }
 
@@ -171,6 +185,117 @@ fun SettingsScreen(
                     subtitle = "Bandas de frecuencia y perfiles (Rock, Pop, Graves...)",
                     onClick = onOpenEqualizer
                 )
+                HorizontalDivider(color = ColorDivider, thickness = 0.5.dp)
+                SettingsSwitchRow(
+                    title = "Advertir al usar datos móviles",
+                    subtitle = "Mostrar aviso antes de reproducir o descargar sin caché con datos móviles",
+                    checked = warnOnMobileData,
+                    onCheckedChange = viewModel::setWarnOnMobileData
+                )
+                HorizontalDivider(color = ColorDivider, thickness = 0.5.dp)
+                SettingsSwitchRow(
+                    title = "Confirmar antes de borrar playlists o artistas",
+                    subtitle = "Pedir confirmación antes de eliminar playlists, sub-playlists o artistas",
+                    checked = confirmBeforeDelete,
+                    onCheckedChange = viewModel::setConfirmBeforeDelete
+                )
+                HorizontalDivider(color = ColorDivider, thickness = 0.5.dp)
+                SettingsSwitchRow(
+                    title = "Descargar automáticamente al añadir a favoritos o playlists",
+                    subtitle = "Descarga en segundo plano las canciones nuevas cuando las marcas con corazón o las agregas a una playlist",
+                    checked = autoDownloadOnAdd,
+                    onCheckedChange = viewModel::setAutoDownloadOnAdd
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(Fr33Spacing.large))
+
+        // SECCIÓN: Traducción de letras
+        SettingsSectionHeader(title = "Traducción de letras")
+
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = Fr33Spacing.large),
+            colors = CardDefaults.cardColors(containerColor = ColorSurface),
+            shape = RoundedCornerShape(Fr33Radius.large)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(Fr33Spacing.large),
+                verticalArrangement = Arrangement.spacedBy(Fr33Spacing.small)
+            ) {
+                Text(
+                    text = "Modo de traducción",
+                    style = Fr33Typography.titleSmall,
+                    color = ColorTextPrimary
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(Fr33Spacing.small)
+                ) {
+                    FilterChip(
+                        selected = translationMode == com.fr33music.core.database.datastore.SettingsDataStore.TRANSLATION_MODE_STANDARD,
+                        onClick = { viewModel.setTranslationMode(com.fr33music.core.database.datastore.SettingsDataStore.TRANSLATION_MODE_STANDARD) },
+                        label = { Text("Estándar por estrofas") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = ColorPrimary.copy(alpha = 0.2f),
+                            selectedLabelColor = ColorTextPrimary
+                        )
+                    )
+                    FilterChip(
+                        selected = translationMode == com.fr33music.core.database.datastore.SettingsDataStore.TRANSLATION_MODE_AI,
+                        onClick = { viewModel.setTranslationMode(com.fr33music.core.database.datastore.SettingsDataStore.TRANSLATION_MODE_AI) },
+                        label = { Text("IA contextual (clave)") },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = ColorPrimary.copy(alpha = 0.2f),
+                            selectedLabelColor = ColorTextPrimary
+                        )
+                    )
+                }
+
+                if (translationMode == com.fr33music.core.database.datastore.SettingsDataStore.TRANSLATION_MODE_AI) {
+                    OutlinedTextField(
+                        value = apiKeyDraft,
+                        onValueChange = { apiKeyDraft = it },
+                        label = { Text("Clave API Gemini (opcional)") },
+                        placeholder = { Text("AIza...") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedButton(
+                        onClick = { viewModel.setTranslationApiKey(apiKeyDraft) },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(Fr33Radius.medium)
+                    ) {
+                        Text("Guardar clave", color = ColorTextPrimary)
+                    }
+                }
+
+                HorizontalDivider(color = ColorDivider, thickness = 0.5.dp)
+
+                OutlinedTextField(
+                    value = geniusTokenDraft,
+                    onValueChange = { geniusTokenDraft = it },
+                    label = { Text("Genius API Token (opcional)") },
+                    placeholder = { Text("Token de acceso de Genius") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Text(
+                    text = "Mejora la obtención de letras (Romanized) en Genius si el acceso directo es bloqueado.",
+                    style = Fr33Typography.bodySmall,
+                    color = ColorTextSecondary
+                )
+                OutlinedButton(
+                    onClick = { viewModel.setGeniusApiToken(geniusTokenDraft) },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(Fr33Radius.medium)
+                ) {
+                    Text("Guardar token de Genius", color = ColorTextPrimary)
+                }
             }
         }
 
@@ -252,6 +377,29 @@ fun SettingsScreen(
                     Icon(imageVector = Icons.Default.LayersClear, contentDescription = null, tint = ColorTextPrimary, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(Fr33Spacing.small))
                     Text(text = "Limpiar caché de red e imágenes", color = ColorTextPrimary)
+                }
+
+                OutlinedButton(
+                    onClick = viewModel::upgradeLocalCoversToHd,
+                    enabled = !uiState.isUpdatingHdCovers,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(Fr33Radius.medium)
+                ) {
+                    if (uiState.isUpdatingHdCovers) {
+                        CircularProgressIndicator(
+                            color = ColorPrimary,
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(Fr33Spacing.small))
+                        val progressLabel = uiState.hdCoversProgress?.let { "Actualizando portadas ($it)..." }
+                            ?: "Actualizando portadas a HD..."
+                        Text(text = progressLabel, color = ColorTextPrimary)
+                    } else {
+                        Icon(imageVector = Icons.Default.HighQuality, contentDescription = null, tint = ColorTextPrimary, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(Fr33Spacing.small))
+                        Text(text = "Actualizar portadas a HD", color = ColorTextPrimary)
+                    }
                 }
 
                 OutlinedButton(
@@ -496,5 +644,36 @@ private fun SettingsClickableRow(
             Text(text = subtitle, style = Fr33Typography.bodySmall, color = ColorTextSecondary)
         }
         Icon(imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = ColorTextTertiary)
+    }
+}
+
+@Composable
+private fun SettingsSwitchRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable { onCheckedChange(!checked) }
+            .padding(horizontal = Fr33Spacing.large, vertical = Fr33Spacing.medium),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(text = title, style = Fr33Typography.bodyLarge, color = ColorTextPrimary, fontWeight = FontWeight.Medium)
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(text = subtitle, style = Fr33Typography.bodySmall, color = ColorTextSecondary)
+        }
+        Spacer(modifier = Modifier.width(Fr33Spacing.medium))
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = ColorTextPrimary,
+                checkedTrackColor = ColorPrimary
+            )
+        )
     }
 }

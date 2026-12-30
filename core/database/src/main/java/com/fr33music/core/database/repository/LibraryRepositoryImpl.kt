@@ -3,12 +3,16 @@ package com.fr33music.core.database.repository
 import android.content.Context
 import android.util.Log
 import androidx.work.WorkManager
+import com.fr33music.core.data.AudioCacheManager
+import com.fr33music.core.data.MobileDataWarningManager
 import com.fr33music.core.database.dao.AlbumDao
 import com.fr33music.core.database.dao.ArtistDao
 import com.fr33music.core.database.dao.DownloadDao
 import com.fr33music.core.database.dao.PlaylistDao
 import com.fr33music.core.database.dao.PlaylistWithSongCount
 import com.fr33music.core.database.dao.TrackDao
+import com.fr33music.core.database.datastore.SettingsDataStore
+import com.fr33music.core.database.download.DownloadRepository
 import com.fr33music.core.database.entity.AlbumEntity
 import com.fr33music.core.database.entity.ArtistEntity
 import com.fr33music.core.database.entity.PlaylistEntity
@@ -18,7 +22,9 @@ import com.fr33music.core.domain.model.Track
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -32,8 +38,46 @@ class LibraryRepositoryImpl @Inject constructor(
     private val artistDao: ArtistDao,
     private val albumDao: AlbumDao,
     private val downloadDao: DownloadDao,
-    private val playlistDao: PlaylistDao
+    private val playlistDao: PlaylistDao,
+    private val settingsDataStore: SettingsDataStore,
+    private val downloadRepository: DownloadRepository,
+    private val mobileDataWarningManager: MobileDataWarningManager,
+    private val audioCacheManager: AudioCacheManager
 ) : LibraryRepository {
+
+    private val autoDownloadScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private suspend fun maybeAutoDownload(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
+        if (!settingsDataStore.autoDownloadOnAdd.first()) return
+
+        val pending = tracks.distinctBy { it.trackId }.filter { track ->
+            val entity = trackDao.getTrackSync(track.trackId)
+            val hasPermanentFile = audioCacheManager.getPermanentFile(track.trackId) != null
+            !(entity?.isDownloaded == true && hasPermanentFile) && !hasPermanentFile
+        }
+        if (pending.isEmpty()) return
+
+        if (mobileDataWarningManager.shouldWarnForTracks(pending.map { it.trackId })) {
+            val count = pending.size
+            val label = if (count == 1) pending.first().title else "$count canciones"
+            mobileDataWarningManager.requestConfirmation(
+                trackId = pending.first().trackId,
+                trackTitle = label,
+                isDownload = true,
+                onContinue = {
+                    autoDownloadScope.launch {
+                        pending.forEach { t -> downloadRepository.download(t) }
+                    }
+                }
+            )
+            return
+        }
+
+        autoDownloadScope.launch {
+            pending.forEach { t -> downloadRepository.download(t) }
+        }
+    }
 
     companion object {
         private const val TAG = "LibraryRepository"
@@ -70,6 +114,7 @@ class LibraryRepositoryImpl @Inject constructor(
             } else {
                 Log.d(TAG, "Guardando ${track.trackId} en favoritos")
                 save(track)
+                maybeAutoDownload(listOf(track))
             }
         }
     }
@@ -139,6 +184,7 @@ class LibraryRepositoryImpl @Inject constructor(
         for (track in tracks) {
             save(track)
         }
+        maybeAutoDownload(tracks)
     }
 
     override suspend fun deleteDownload(trackId: String) {
@@ -363,6 +409,7 @@ class LibraryRepositoryImpl @Inject constructor(
         if (playlist != null && playlist.thumbnailUrl.isNullOrBlank() && !trackThumb.isNullOrBlank()) {
             playlistDao.updatePlaylistThumbnail(playlistId, trackThumb)
         }
+        maybeAutoDownload(listOf(track))
     }
 
     override suspend fun addSongsToPlaylist(playlistId: Long, tracks: List<Track>) = withContext(Dispatchers.IO) {
@@ -397,6 +444,7 @@ class LibraryRepositoryImpl @Inject constructor(
         if (playlist != null && playlist.thumbnailUrl.isNullOrBlank() && !firstThumb.isNullOrBlank()) {
             playlistDao.updatePlaylistThumbnail(playlistId, firstThumb)
         }
+        maybeAutoDownload(tracks)
     }
 
     override suspend fun removeSongFromPlaylist(playlistId: Long, trackId: String) = withContext(Dispatchers.IO) {

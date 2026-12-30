@@ -11,6 +11,7 @@ import com.fr33music.core.database.dao.ArtistDao
 import com.fr33music.core.database.dao.DownloadDao
 import com.fr33music.core.database.dao.LyricsDao
 import com.fr33music.core.database.dao.LyricsOffsetDao
+import com.fr33music.core.database.dao.LyricsTranslationDao
 import com.fr33music.core.database.dao.SearchHistoryDao
 import com.fr33music.core.database.dao.TrackDao
 import com.fr33music.core.database.download.DownloadManager
@@ -55,6 +56,23 @@ object DatabaseModule {
         }
     }
 
+    val MIGRATION_6_7 = object : Migration(6, 7) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS lyrics_translations (
+                    trackId TEXT NOT NULL,
+                    targetLang TEXT NOT NULL,
+                    translatedText TEXT NOT NULL,
+                    engine TEXT NOT NULL,
+                    timestamp INTEGER NOT NULL,
+                    PRIMARY KEY(trackId, targetLang)
+                )
+                """.trimIndent()
+            )
+        }
+    }
+
     @Provides
     @Singleton
     fun provideAppDatabase(@ApplicationContext context: Context): AppDatabase {
@@ -63,7 +81,7 @@ object DatabaseModule {
             AppDatabase::class.java,
             "fr33music.db"
         )
-            .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+            .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
             .fallbackToDestructiveMigration()
             .build()
     }
@@ -87,6 +105,10 @@ object DatabaseModule {
     @Provides
     @Singleton
     fun provideLyricsOffsetDao(database: AppDatabase): LyricsOffsetDao = database.lyricsOffsetDao()
+
+    @Provides
+    @Singleton
+    fun provideLyricsTranslationDao(database: AppDatabase): LyricsTranslationDao = database.lyricsTranslationDao()
 
     @Provides
     @Singleton

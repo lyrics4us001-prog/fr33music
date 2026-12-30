@@ -6,6 +6,8 @@ import android.util.Log
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import androidx.work.workDataOf
+import com.fr33music.core.data.CoverManager
+import com.fr33music.core.data.ThumbnailDownloader
 import com.fr33music.core.database.dao.AlbumDao
 import com.fr33music.core.database.dao.ArtistDao
 import com.fr33music.core.database.dao.DownloadDao
@@ -16,7 +18,9 @@ import com.fr33music.core.database.entity.DownloadStatus
 import com.fr33music.core.database.entity.TrackEntity
 import com.fr33music.core.database.lyrics.LyricsRepository
 import com.fr33music.core.domain.model.AudioFormat
+import com.fr33music.core.domain.model.AudioStream
 import com.fr33music.core.domain.model.Track
+import com.fr33music.core.extractor.NewPipeDownloader
 import com.fr33music.core.extractor.StreamResolver
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
@@ -40,6 +44,7 @@ interface DownloadWorkerEntryPoint {
     fun downloadDao(): DownloadDao
     fun okHttpClient(): OkHttpClient
     fun lyricsRepository(): LyricsRepository
+    fun coverManager(): CoverManager
 }
 
 class DownloadWorker(
@@ -79,6 +84,7 @@ class DownloadWorker(
         val albumDao = entryPoint.albumDao()
         val downloadDao = entryPoint.downloadDao()
         val okHttpClient = entryPoint.okHttpClient()
+        val coverManager = entryPoint.coverManager()
 
         val downloadsDir = File(applicationContext.filesDir, "downloads")
         val opusFile = File(downloadsDir, "$trackId.opus")
@@ -90,7 +96,12 @@ class DownloadWorker(
         }
         val existingDownload = downloadDao.getDownloadSync(trackId)
         if (existingDownload?.status == DownloadStatus.COMPLETED && validLocalFile != null) {
-            Log.i(TAG, "DownloadWorker: La pista $trackId ya está descargada y completa (${validLocalFile.length()} bytes). Omitiendo.")
+            Log.i(TAG, "DownloadWorker: La pista $trackId ya está descargada y completa (${validLocalFile.length()} bytes). Omitiendo audio y verificando portada HD.")
+            try {
+                coverManager.ensureBestThumbnailSaved(trackId = trackId, knownUrl = thumbnail)
+            } catch (e: Exception) {
+                Log.w(TAG, "No se pudo verificar portada HD para $trackId: ${e.message}")
+            }
             return@withContext Result.success(workDataOf("localPath" to validLocalFile.absolutePath))
         }
 
@@ -111,54 +122,14 @@ class DownloadWorker(
                 albumName = album
             )
 
-            // Descargar carátula localmente en almacenamiento privado para soporte 100% offline
+            // Descargar carátula localmente en almacenamiento privado en máxima resolución disponible
             var localThumbnail = thumbnail
             if (!downloadsDir.exists()) downloadsDir.mkdirs()
-            val coverFile = File(downloadsDir, "$trackId.jpg")
-
-            if (!coverFile.exists() || coverFile.length() == 0L) {
-                if (!thumbnail.isNullOrBlank()) {
-                    try {
-                        val hdUrl = Track.upgradeThumbnail(thumbnail) ?: thumbnail
-                        Log.d(TAG, "Descargando miniatura HD offline para $trackId desde $hdUrl")
-                        var coverReq = Request.Builder().url(hdUrl).build()
-                        var coverRes = okHttpClient.newCall(coverReq).execute()
-
-                        // Fallback a SD si maxresdefault devuelve 404 u otro error
-                        if (!coverRes.isSuccessful && hdUrl.contains("/maxresdefault.jpg")) {
-                            val sdUrl = hdUrl.replace("/maxresdefault.jpg", "/sddefault.jpg")
-                            Log.d(TAG, "maxresdefault falló (${coverRes.code}), reintentando con SD: $sdUrl")
-                            coverReq = Request.Builder().url(sdUrl).build()
-                            coverRes = okHttpClient.newCall(coverReq).execute()
-                        }
-
-                        // Fallback a HQ si SD también falló
-                        if (!coverRes.isSuccessful && hdUrl.contains("/maxresdefault.jpg")) {
-                            val hqUrl = hdUrl.replace("/maxresdefault.jpg", "/hqdefault.jpg")
-                            Log.d(TAG, "sddefault falló (${coverRes.code}), reintentando con HQ: $hqUrl")
-                            coverReq = Request.Builder().url(hqUrl).build()
-                            coverRes = okHttpClient.newCall(coverReq).execute()
-                        }
-
-                        if (coverRes.isSuccessful && coverRes.body != null) {
-                            FileOutputStream(coverFile).use { out ->
-                                val imgBuffer = ByteArray(16 * 1024)
-                                coverRes.body!!.byteStream().use { input ->
-                                    var bytes: Int
-                                    while (input.read(imgBuffer).also { bytes = it } != -1) {
-                                        out.write(imgBuffer, 0, bytes)
-                                    }
-                                }
-                                out.flush()
-                            }
-                            Log.d(TAG, "Miniatura offline guardada para $trackId: ${coverFile.length()} bytes")
-                        }
-                    } catch (e: Exception) {
-                        Log.w(TAG, "No se pudo descargar carátula local para $trackId: ${e.message}")
-                    }
-                }
-            } else {
-                Log.d(TAG, "Miniatura ya existe localmente para $trackId: ${coverFile.length()} bytes")
+            val coverFile = coverManager.getLocalCoverFile(trackId)
+            try {
+                coverManager.ensureBestThumbnailSaved(trackId = trackId, knownUrl = thumbnail)
+            } catch (e: Exception) {
+                Log.w(TAG, "No se pudo descargar carátula local para $trackId: ${e.message}")
             }
 
             if (coverFile.exists() && coverFile.length() > 0) {
@@ -187,8 +158,10 @@ class DownloadWorker(
                 }
             }
 
-            val isOpus = stream.format == AudioFormat.OPUS
-            val extension = if (isOpus) "opus" else "m4a"
+            var activeStream = stream
+            var hasReResolved403 = false
+            val isOpus = activeStream.format == AudioFormat.OPUS
+            var extension = if (isOpus) "opus" else "m4a"
 
             if (!downloadsDir.exists()) {
                 val created = downloadsDir.mkdirs()
@@ -207,121 +180,51 @@ class DownloadWorker(
             var totalBytes = -1L
             var downloadedBytes = 0L
             var lastReportedProgress = 5
-
-            // Usar descarga por bloques Range de 1 MB para evitar que YouTube limite la velocidad (throttling)
             val chunkSize = 1024 * 1024L // 1 MB por bloque
-            val firstChunkReq = Request.Builder().url(stream.url)
-            stream.headers.forEach { (k, v) -> if (!k.equals("Range", ignoreCase = true)) firstChunkReq.header(k, v) }
-            firstChunkReq.header("Range", "bytes=0-${chunkSize - 1}")
 
-            Log.d(TAG, "Iniciando descarga acelerada por chunks para $trackId con formato ${stream.format}")
-            val firstResponse = okHttpClient.newCall(firstChunkReq.build()).execute()
-
-            if (!firstResponse.isSuccessful || firstResponse.body == null) {
-                val errorMsg = "HTTP error ${firstResponse.code}: ${firstResponse.message}"
-                Log.e(TAG, "Error HTTP al descargar $trackId: $errorMsg")
-                tempFile.delete()
-
-                if (runAttemptCount < 3) {
-                    downloadDao.updateStatus(
-                        trackId = trackId,
-                        status = DownloadStatus.DOWNLOADING,
-                        progress = 0,
-                        error = "Reintentando por fallo HTTP (${runAttemptCount + 1}/3)..."
-                    )
-                    return@withContext Result.retry()
-                } else {
-                    downloadDao.updateStatus(
-                        trackId = trackId,
-                        status = DownloadStatus.ERROR,
-                        error = errorMsg
-                    )
-                    return@withContext Result.failure()
+            fun buildAudioRequest(streamObj: AudioStream, rangeHeader: String? = null): Request {
+                val reqBuilder = Request.Builder().url(streamObj.url)
+                val ua = streamObj.headers["User-Agent"] ?: NewPipeDownloader.USER_AGENT
+                reqBuilder.header("User-Agent", ua)
+                streamObj.headers.forEach { (k, v) ->
+                    if (!k.equals("Range", ignoreCase = true) && !k.equals("User-Agent", ignoreCase = true)) {
+                        reqBuilder.header(k, v)
+                    }
                 }
+                if (rangeHeader != null) {
+                    reqBuilder.header("Range", rangeHeader)
+                }
+                return reqBuilder.build()
             }
 
-            // Verificar Content-Type: rechazar páginas de error HTML de YouTube
-            val contentType = firstResponse.header("Content-Type")?.lowercase() ?: ""
-            if (contentType.contains("text/html") || contentType.contains("text/plain")) {
-                tempFile.delete()
-                val errorMsg = "YouTube devolvió página HTML en lugar de audio ($contentType)"
-                Log.e(TAG, errorMsg)
-                throw IOException(errorMsg)
-            }
-
-            if (firstResponse.code == 206) {
-                // Servidor soporta Range. Extraer tamaño total de Content-Range (ej. bytes 0-1048575/4892011)
-                val contentRange = firstResponse.header("Content-Range") ?: ""
-                totalBytes = contentRange.substringAfterLast("/", "-1").toLongOrNull() ?: -1L
-
-                FileOutputStream(tempFile).use { fileOut ->
-                    firstResponse.body!!.byteStream().use { input ->
-                        val buf = ByteArray(32 * 1024)
-                        var bytesRead: Int
-                        while (input.read(buf).also { bytesRead = it } != -1) {
-                            fileOut.write(buf, 0, bytesRead)
-                            downloadedBytes += bytesRead
-                        }
+            suspend fun downloadLinear(streamObj: AudioStream): Pair<Long, Long> {
+                if (tempFile!!.exists()) tempFile!!.delete()
+                var linDownloaded = 0L
+                var linTotal = -1L
+                var linLastProgress = 5
+                okHttpClient.newCall(buildAudioRequest(streamObj)).execute().use { linearRes ->
+                    if (!linearRes.isSuccessful || linearRes.body == null) {
+                        throw IOException("Error en descarga lineal: HTTP ${linearRes.code} ${linearRes.message}")
                     }
-                    fileOut.flush()
-
-                    if (totalBytes > 0) {
-                        val currentProgress = (downloadedBytes * 100 / totalBytes).toInt().coerceIn(5, 95)
-                        downloadDao.updateStatus(trackId, DownloadStatus.DOWNLOADING, progress = currentProgress)
+                    val ct = linearRes.header("Content-Type")?.lowercase() ?: ""
+                    if (ct.contains("text/html") || ct.contains("text/plain")) {
+                        throw IOException("YouTube devolvió página HTML en lugar de audio ($ct)")
                     }
-
-                    // Descargar chunks sucesivos de 1MB a toda velocidad
-                    var currentStart = downloadedBytes
-                    while (totalBytes > 0 && currentStart < totalBytes) {
-                        val currentEnd = minOf(currentStart + chunkSize - 1, totalBytes - 1)
-                        val chunkReq = Request.Builder().url(stream.url)
-                        stream.headers.forEach { (k, v) -> if (!k.equals("Range", ignoreCase = true)) chunkReq.header(k, v) }
-                        chunkReq.header("Range", "bytes=$currentStart-$currentEnd")
-
-                        val chunkRes = okHttpClient.newCall(chunkReq.build()).execute()
-                        if (!chunkRes.isSuccessful || chunkRes.body == null) {
-                            throw IOException("Error en chunk $currentStart-$currentEnd: HTTP ${chunkRes.code}")
-                        }
-
-                        chunkRes.body!!.byteStream().use { input ->
-                            val buf = ByteArray(32 * 1024)
+                    val body = linearRes.body!!
+                    linTotal = body.contentLength()
+                    FileOutputStream(tempFile!!).use { fileOut ->
+                        body.byteStream().use { input ->
+                            val buffer = ByteArray(64 * 1024)
                             var bytesRead: Int
-                            while (input.read(buf).also { bytesRead = it } != -1) {
-                                fileOut.write(buf, 0, bytesRead)
-                                downloadedBytes += bytesRead
-                            }
-                        }
-                        fileOut.flush()
-
-                        val currentProgress = (downloadedBytes * 100 / totalBytes).toInt().coerceIn(5, 95)
-                        if (currentProgress >= lastReportedProgress + 10) {
-                            lastReportedProgress = currentProgress
-                            downloadDao.updateStatus(trackId, DownloadStatus.DOWNLOADING, progress = currentProgress)
-                        }
-
-                        currentStart = downloadedBytes
-                    }
-
-                    fileOut.flush()
-                    fileOut.fd.sync()
-                }
-            } else {
-                // Si respondió 200 OK (sin Range), leer stream completo continuo con buffer amplio
-                val body = firstResponse.body!!
-                totalBytes = body.contentLength()
-
-                FileOutputStream(tempFile).use { fileOut ->
-                    body.byteStream().use { input ->
-                        val buffer = ByteArray(64 * 1024)
-                        var bytesRead: Int
-                        while (input.read(buffer).also { bytesRead = it } != -1) {
-                            fileOut.write(buffer, 0, bytesRead)
-                            downloadedBytes += bytesRead
-                            if (totalBytes > 0) {
-                                val currentProgress = (downloadedBytes * 100 / totalBytes).toInt().coerceIn(5, 95)
-                                if (currentProgress >= lastReportedProgress + 10) {
-                                    lastReportedProgress = currentProgress
-                                    downloadDao.updateStatus(trackId, DownloadStatus.DOWNLOADING, progress = currentProgress)
+                            while (input.read(buffer).also { bytesRead = it } != -1) {
+                                fileOut.write(buffer, 0, bytesRead)
+                                linDownloaded += bytesRead
+                                if (linTotal > 0) {
+                                    val currentProgress = (linDownloaded * 100 / linTotal).toInt().coerceIn(5, 95)
+                                    if (currentProgress >= linLastProgress + 10) {
+                                        linLastProgress = currentProgress
+                                        downloadDao.updateStatus(trackId, DownloadStatus.DOWNLOADING, progress = currentProgress)
+                                    }
                                 }
                             }
                         }
@@ -329,6 +232,207 @@ class DownloadWorker(
                         fileOut.fd.sync()
                     }
                 }
+                return linDownloaded to linTotal
+            }
+
+            Log.d(TAG, "Iniciando descarga acelerada por chunks para $trackId con formato ${activeStream.format}")
+
+            // Petición inicial con 1 re-resolución automática ante HTTP 403
+            var needLinearFallback = false
+            var initialHandled = false
+
+            while (!initialHandled) {
+                val firstRange = "bytes=0-${chunkSize - 1}"
+                val retryNeeded = okHttpClient.newCall(buildAudioRequest(activeStream, firstRange)).execute().use { firstResponse ->
+                    if (firstResponse.code == 403 && !hasReResolved403) {
+                        Log.w(TAG, "HTTP 403 en petición inicial de $trackId; re-resolviendo stream (1/1)...")
+                        hasReResolved403 = true
+                        return@use true
+                    }
+
+                    if (!firstResponse.isSuccessful || firstResponse.body == null) {
+                        val errorMsg = "HTTP error ${firstResponse.code}: ${firstResponse.message}"
+                        Log.e(TAG, "Error HTTP al descargar $trackId: $errorMsg")
+                        tempFile!!.delete()
+
+                        if (runAttemptCount < 3) {
+                            downloadDao.updateStatus(
+                                trackId = trackId,
+                                status = DownloadStatus.DOWNLOADING,
+                                progress = 0,
+                                error = "Reintentando por fallo HTTP (${runAttemptCount + 1}/3)..."
+                            )
+                            return@withContext Result.retry()
+                        } else {
+                            downloadDao.updateStatus(
+                                trackId = trackId,
+                                status = DownloadStatus.ERROR,
+                                error = errorMsg
+                            )
+                            return@withContext Result.failure()
+                        }
+                    }
+
+                    // Verificar Content-Type: rechazar páginas de error HTML de YouTube
+                    val contentType = firstResponse.header("Content-Type")?.lowercase() ?: ""
+                    if (contentType.contains("text/html") || contentType.contains("text/plain")) {
+                        tempFile!!.delete()
+                        val errorMsg = "YouTube devolvió página HTML en lugar de audio ($contentType)"
+                        Log.e(TAG, errorMsg)
+                        throw IOException(errorMsg)
+                    }
+
+                    if (firstResponse.code == 206) {
+                        val contentRange = firstResponse.header("Content-Range") ?: ""
+                        totalBytes = contentRange.substringAfterLast("/", "-1").toLongOrNull() ?: -1L
+
+                        FileOutputStream(tempFile!!).use { fileOut ->
+                            firstResponse.body!!.byteStream().use { input ->
+                                val buf = ByteArray(32 * 1024)
+                                var bytesRead: Int
+                                while (input.read(buf).also { bytesRead = it } != -1) {
+                                    fileOut.write(buf, 0, bytesRead)
+                                    downloadedBytes += bytesRead
+                                }
+                            }
+                            fileOut.flush()
+
+                            if (totalBytes > 0) {
+                                val currentProgress = (downloadedBytes * 100 / totalBytes).toInt().coerceIn(5, 95)
+                                downloadDao.updateStatus(trackId, DownloadStatus.DOWNLOADING, progress = currentProgress)
+                            }
+
+                            var currentStart = downloadedBytes
+                            while (totalBytes > 0 && currentStart < totalBytes) {
+                                val currentEnd = minOf(currentStart + chunkSize - 1, totalBytes - 1)
+                                val rangeHeader = "bytes=$currentStart-$currentEnd"
+
+                                var chunkRetry403 = false
+                                okHttpClient.newCall(buildAudioRequest(activeStream, rangeHeader)).execute().use { chunkRes ->
+                                    if (chunkRes.code == 403 && !hasReResolved403) {
+                                        Log.w(TAG, "HTTP 403 en chunk $rangeHeader de $trackId; re-resolviendo stream (1/1)...")
+                                        hasReResolved403 = true
+                                        chunkRetry403 = true
+                                    } else if (!chunkRes.isSuccessful || chunkRes.body == null) {
+                                        if (hasReResolved403) {
+                                            needLinearFallback = true
+                                        } else {
+                                            throw IOException("Error en chunk $currentStart-$currentEnd: HTTP ${chunkRes.code}")
+                                        }
+                                    } else {
+                                        chunkRes.body!!.byteStream().use { input ->
+                                            val buf = ByteArray(32 * 1024)
+                                            var bytesRead: Int
+                                            while (input.read(buf).also { bytesRead = it } != -1) {
+                                                fileOut.write(buf, 0, bytesRead)
+                                                downloadedBytes += bytesRead
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (chunkRetry403) {
+                                    val freshStream = streamResolver.resolveAudio(track).getOrNull()
+                                    if (freshStream == null || freshStream.url.startsWith("file:")) {
+                                        throw IOException("No se pudo re-resolver el stream tras HTTP 403")
+                                    }
+                                    activeStream = freshStream
+                                    extension = if (activeStream.format == AudioFormat.OPUS) "opus" else "m4a"
+                                    outputFile = File(downloadsDir, "$trackId.$extension")
+
+                                    val continued = okHttpClient.newCall(buildAudioRequest(activeStream, rangeHeader)).execute().use { retryRes ->
+                                        if (retryRes.isSuccessful && retryRes.body != null && retryRes.code == 206) {
+                                            val retryRange = retryRes.header("Content-Range") ?: ""
+                                            val retryTotal = retryRange.substringAfterLast("/", "-1").toLongOrNull() ?: -1L
+                                            if (retryTotal <= 0L || retryTotal == totalBytes) {
+                                                retryRes.body!!.byteStream().use { input ->
+                                                    val buf = ByteArray(32 * 1024)
+                                                    var bytesRead: Int
+                                                    while (input.read(buf).also { bytesRead = it } != -1) {
+                                                        fileOut.write(buf, 0, bytesRead)
+                                                        downloadedBytes += bytesRead
+                                                    }
+                                                }
+                                                true
+                                            } else {
+                                                Log.w(TAG, "Content-Length cambió tras re-resolver ($retryTotal != $totalBytes); cambiando a descarga lineal.")
+                                                false
+                                            }
+                                        } else {
+                                            Log.w(TAG, "Range falló tras re-resolver (HTTP ${retryRes.code}); cambiando a descarga lineal.")
+                                            false
+                                        }
+                                    }
+
+                                    if (!continued) {
+                                        needLinearFallback = true
+                                        break
+                                    }
+                                }
+
+                                if (needLinearFallback) break
+
+                                fileOut.flush()
+                                val currentProgress = (downloadedBytes * 100 / totalBytes).toInt().coerceIn(5, 95)
+                                if (currentProgress >= lastReportedProgress + 10) {
+                                    lastReportedProgress = currentProgress
+                                    downloadDao.updateStatus(trackId, DownloadStatus.DOWNLOADING, progress = currentProgress)
+                                }
+                                currentStart = downloadedBytes
+                            }
+
+                            if (!needLinearFallback) {
+                                fileOut.flush()
+                                fileOut.fd.sync()
+                            }
+                        }
+                    } else {
+                        // Si respondió 200 OK (sin Range), leer stream completo continuo con buffer amplio
+                        val body = firstResponse.body!!
+                        totalBytes = body.contentLength()
+
+                        FileOutputStream(tempFile!!).use { fileOut ->
+                            body.byteStream().use { input ->
+                                val buffer = ByteArray(64 * 1024)
+                                var bytesRead: Int
+                                while (input.read(buffer).also { bytesRead = it } != -1) {
+                                    fileOut.write(buffer, 0, bytesRead)
+                                    downloadedBytes += bytesRead
+                                    if (totalBytes > 0) {
+                                        val currentProgress = (downloadedBytes * 100 / totalBytes).toInt().coerceIn(5, 95)
+                                        if (currentProgress >= lastReportedProgress + 10) {
+                                            lastReportedProgress = currentProgress
+                                            downloadDao.updateStatus(trackId, DownloadStatus.DOWNLOADING, progress = currentProgress)
+                                        }
+                                    }
+                                }
+                            }
+                            fileOut.flush()
+                            fileOut.fd.sync()
+                        }
+                    }
+                    false
+                }
+
+                if (retryNeeded) {
+                    val freshStream = streamResolver.resolveAudio(track).getOrNull()
+                        ?: throw IOException("No se pudo re-resolver el stream tras HTTP 403 inicial")
+                    activeStream = freshStream
+                    extension = if (activeStream.format == AudioFormat.OPUS) "opus" else "m4a"
+                    outputFile = File(downloadsDir, "$trackId.$extension")
+                    if (tempFile!!.exists()) tempFile!!.delete()
+                    downloadedBytes = 0L
+                    totalBytes = -1L
+                } else {
+                    initialHandled = true
+                }
+            }
+
+            if (needLinearFallback) {
+                Log.i(TAG, "Ejecutando fallback a descarga lineal para $trackId")
+                val (linDownloaded, linTotal) = downloadLinear(activeStream)
+                downloadedBytes = linDownloaded
+                totalBytes = linTotal
             }
 
             // Verificar que no se haya cortado la conexión antes de tiempo
@@ -348,22 +452,25 @@ class DownloadWorker(
                 throw IOException(errorMsg)
             }
 
+            val finalOutputFile = File(downloadsDir, "$trackId.$extension")
+            outputFile = finalOutputFile
+
             // Mover el archivo temporal al destino final (.opus / .m4a) de forma atómica
-            if (outputFile.exists()) {
-                outputFile.delete()
+            if (finalOutputFile.exists()) {
+                finalOutputFile.delete()
             }
-            val renamed = tempFile.renameTo(outputFile)
+            val renamed = tempFile.renameTo(finalOutputFile)
             if (!renamed) {
                 // Fallback si renameTo falla entre montajes
-                tempFile.copyTo(outputFile, overwrite = true)
+                tempFile.copyTo(finalOutputFile, overwrite = true)
                 tempFile.delete()
             }
 
-            Log.i(TAG, "Descarga completada y verificada: ${outputFile.absolutePath} (${outputFile.length()} bytes)")
+            Log.i(TAG, "Descarga completada y verificada: ${finalOutputFile.absolutePath} (${finalOutputFile.length()} bytes)")
             downloadDao.updateStatus(
                 trackId = trackId,
                 status = DownloadStatus.COMPLETED,
-                localPath = outputFile.absolutePath,
+                localPath = finalOutputFile.absolutePath,
                 progress = 100
             )
 
@@ -378,8 +485,8 @@ class DownloadWorker(
                 trackDao.setDownloaded(
                     id = trackId,
                     isDownloaded = true,
-                    localPath = outputFile.absolutePath,
-                    format = stream.format.name
+                    localPath = finalOutputFile.absolutePath,
+                    format = activeStream.format.name
                 )
                 val updatedTitle = if (title.isNotBlank() && !title.startsWith("Pista ") && title != "Desconocido") title else existing.title
                 val updatedArtist = if (artist.isNotBlank() && artist != "Desconocido" && artist != "Artista Desconocido") artist else existing.artistName
@@ -394,7 +501,7 @@ class DownloadWorker(
                         thumbnailUrl = updatedThumb,
                         albumName = updatedAlbum,
                         isDownloaded = true,
-                        localPath = outputFile.absolutePath
+                        localPath = finalOutputFile.absolutePath
                     )
                 )
             } else {
@@ -406,10 +513,10 @@ class DownloadWorker(
                         albumName = effectiveAlbum,
                         durationMs = duration,
                         thumbnailUrl = finalThumb,
-                        format = stream.format.name,
+                        format = activeStream.format.name,
                         isDownloaded = true,
                         isSaved = false,
-                        localPath = outputFile.absolutePath
+                        localPath = finalOutputFile.absolutePath
                     )
                 )
             }
@@ -446,7 +553,7 @@ class DownloadWorker(
                 Log.w(TAG, "DownloadWorker: No se pudieron obtener letras para $trackId: ${e.message}")
             }
 
-            Result.success(workDataOf("localPath" to outputFile.absolutePath))
+            Result.success(workDataOf("localPath" to finalOutputFile.absolutePath))
         } catch (e: Exception) {
             Log.e(TAG, "Excepción durante la descarga de $trackId (intento $runAttemptCount): ${e.message}", e)
             try {

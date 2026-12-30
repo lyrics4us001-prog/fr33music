@@ -10,7 +10,6 @@ import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.ResolvingDataSource
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
@@ -20,14 +19,17 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
 import com.fr33music.core.data.AudioCacheManager
+import com.fr33music.core.data.CoverManager
+import com.fr33music.core.data.SubtitleTrackCache
 import com.fr33music.core.domain.model.Track
-import com.fr33music.core.extractor.NewPipeDownloader
 import com.fr33music.core.extractor.NewPipeSearchSource
 import com.fr33music.core.extractor.NewPipeStreamResolver
 import com.fr33music.core.extractor.SearchSource
 import com.fr33music.core.extractor.StreamResolver
+import com.fr33music.core.player.ChunkedYoutubeDataSource
 import com.fr33music.core.player.PlayerRepository
 import com.fr33music.core.player.PlayerRepositoryImpl
+import okhttp3.OkHttpClient
 import dagger.Binds
 import dagger.Module
 import dagger.Provides
@@ -77,24 +79,24 @@ object PlayerModule {
         @ApplicationContext context: Context,
         simpleCache: SimpleCache,
         audioCacheManager: AudioCacheManager,
-        streamResolver: StreamResolver
+        coverManager: CoverManager,
+        subtitleTrackCache: SubtitleTrackCache,
+        streamResolver: StreamResolver,
+        okHttpClient: OkHttpClient
     ): ExoPlayer {
         // 2. Habilitar Seek hacia atrás y adelante en streams Opus/M4A con ConstantBitrateSeeking
         val extractorsFactory = DefaultExtractorsFactory()
             .setConstantBitrateSeekingEnabled(true)
             .setConstantBitrateSeekingAlwaysEnabled(true)
 
-        val userAgent = NewPipeDownloader.USER_AGENT
-        val httpDataSourceFactory = DefaultHttpDataSource.Factory()
-            .setUserAgent(userAgent)
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(8000)
-            .setReadTimeoutMs(15000)
-            .setKeepPostFor302Redirects(true)
+        val chunkedDataSourceFactory = ChunkedYoutubeDataSource.Factory(
+            okHttpClient = okHttpClient,
+            streamResolver = streamResolver
+        )
 
         val cacheDataSourceFactory = CacheDataSource.Factory()
             .setCache(simpleCache)
-            .setUpstreamDataSourceFactory(httpDataSourceFactory)
+            .setUpstreamDataSourceFactory(chunkedDataSourceFactory)
             .setFlags(
                 CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR or
                 CacheDataSource.FLAG_IGNORE_CACHE_FOR_UNSET_LENGTH_REQUESTS
@@ -115,7 +117,7 @@ object PlayerModule {
                     // 1. Revisar filesDir/downloads/ (descarga permanente)
                     val permanentFile = audioCacheManager.getPermanentFile(trackId)
                     if (permanentFile != null && permanentFile.length() >= AudioCacheManager.MIN_FILE_SIZE_BYTES) {
-                        Log.i("ResolvingDS", "Pista local permanente encontrada: ${permanentFile.name}")
+                        Log.d("Fr33Playback", "Origen: permanent ($trackId -> ${permanentFile.name})")
                         return@Resolver dataSpec.buildUpon()
                             .setUri(Uri.fromFile(permanentFile))
                             .build()
@@ -124,35 +126,29 @@ object PlayerModule {
                     // 2. Revisar cacheDir/audio_cache/ (caché temporal)
                     val cachedFile = audioCacheManager.getCachedFile(trackId)
                     if (cachedFile != null && cachedFile.length() >= AudioCacheManager.MIN_FILE_SIZE_BYTES) {
-                        Log.i("ResolvingDS", "Pista en caché temporal encontrada: ${cachedFile.name}")
+                        Log.d("Fr33Playback", "Origen: audio_cache ($trackId -> ${cachedFile.name})")
                         return@Resolver dataSpec.buildUpon()
                             .setUri(Uri.fromFile(cachedFile))
                             .build()
                     }
 
-                    // 3. NewPipe (con auto-caché y fallback a streaming directo)
-                    Log.i("ResolvingDS", "Resolviendo stream vía NewPipe para trackId: $trackId")
+                    // 3. NewPipe: resolver URL HTTP y transmitir por bloques Range de 1 MB (sin descarga paralela al arranque)
+                    Log.d("Fr33Playback", "Resolviendo stream vía NewPipe para trackId: $trackId")
                     val track = Track(trackId = trackId, title = "", artistName = "", durationMs = 0L)
-
-                    val cacheResult = runBlocking(Dispatchers.IO) {
-                        audioCacheManager.cacheAudio(track)
-                    }
-                    val autoCachedFile = cacheResult.getOrNull()
-                    if (autoCachedFile != null && autoCachedFile.exists() && autoCachedFile.length() >= AudioCacheManager.MIN_FILE_SIZE_BYTES) {
-                        Log.i("ResolvingDS", "Auto-caché completado con éxito: ${autoCachedFile.name}")
-                        return@Resolver dataSpec.buildUpon()
-                            .setUri(Uri.fromFile(autoCachedFile))
-                            .build()
-                    }
 
                     val streamResult = runBlocking(Dispatchers.IO) {
                         streamResolver.resolveAudio(track)
                     }
                     val stream = streamResult.getOrThrow()
-                    Log.i("ResolvingDS", "Streaming directo resuelto desde NewPipe para: $trackId")
+                    coverManager.registerKnownThumbnail(trackId, stream.bestThumbnailUrl)
+                    subtitleTrackCache.registerSubtitles(trackId, stream.subtitleTracks)
+                    Log.d("Fr33Playback", "Origen: stream ($trackId, formato=${stream.format})")
+                    val headersWithId = stream.headers.toMutableMap().apply {
+                        put(ChunkedYoutubeDataSource.HEADER_TRACK_ID, trackId)
+                    }
                     return@Resolver dataSpec.buildUpon()
                         .setUri(Uri.parse(stream.url))
-                        .setHttpRequestHeaders(stream.headers)
+                        .setHttpRequestHeaders(headersWithId)
                         .build()
                 }
                 dataSpec
@@ -168,10 +164,10 @@ object PlayerModule {
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 30000,
+                /* minBufferMs = */ 20000,
                 /* maxBufferMs = */ 60000,
-                /* bufferForPlaybackMs = */ 1000,
-                /* bufferForPlaybackAfterRebufferMs = */ 2000
+                /* bufferForPlaybackMs = */ 2000,
+                /* bufferForPlaybackAfterRebufferMs = */ 4000
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .setBackBuffer(15000, true)

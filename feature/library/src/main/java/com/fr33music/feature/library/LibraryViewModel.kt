@@ -5,10 +5,12 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.fr33music.core.data.MobileDataWarningManager
 import com.fr33music.core.database.dao.ArtistDao
 import com.fr33music.core.database.dao.PlaylistDao
 import com.fr33music.core.database.dao.PlaylistWithSongCount
 import com.fr33music.core.database.dao.TrackDao
+import com.fr33music.core.database.datastore.SettingsDataStore
 import com.fr33music.core.database.download.DownloadRepository
 import com.fr33music.core.database.entity.ArtistEntity
 import com.fr33music.core.database.entity.PlaylistEntity
@@ -19,6 +21,7 @@ import com.fr33music.core.domain.model.ArtistBackupDto
 import com.fr33music.core.domain.model.FullLibraryBackupDto
 import com.fr33music.core.domain.model.PlaylistBackupDto
 import com.fr33music.core.domain.model.PlaylistExportDto
+import com.fr33music.core.domain.model.ScrollPosition
 import com.fr33music.core.domain.model.Track
 import com.fr33music.core.domain.model.TrackExportDto
 import com.fr33music.core.extractor.StreamResolver
@@ -86,8 +89,13 @@ class LibraryViewModel @Inject constructor(
     private val downloadRepository: DownloadRepository,
     private val playerRepository: PlayerRepository,
     private val libraryRepository: LibraryRepository,
-    private val streamResolver: StreamResolver
+    private val streamResolver: StreamResolver,
+    private val settingsDataStore: SettingsDataStore,
+    private val mobileDataWarningManager: MobileDataWarningManager
 ) : ViewModel() {
+
+    val confirmBeforeDelete: StateFlow<Boolean> = settingsDataStore.confirmBeforeDelete
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
     private val _selectedTab = MutableStateFlow(LibraryTab.ARTISTS)
     private val _selectedArtist = MutableStateFlow<String?>(null)
@@ -96,6 +104,18 @@ class LibraryViewModel @Inject constructor(
     private val _selectedPlaylistName = MutableStateFlow<String?>(null)
     private val _sortOrder = MutableStateFlow(LibrarySortOrder.RECENTLY_ADDED)
     val sortOrder: StateFlow<LibrarySortOrder> = _sortOrder.asStateFlow()
+
+    private val scrollPositions = mutableMapOf<String, ScrollPosition>()
+
+    fun getScrollPosition(key: String): ScrollPosition = scrollPositions[key] ?: ScrollPosition()
+
+    fun saveScrollPosition(key: String, position: ScrollPosition) {
+        scrollPositions[key] = position
+    }
+
+    fun clearScrollPosition(key: String) {
+        scrollPositions.remove(key)
+    }
 
     private data class FilterSelection(
         val tab: LibraryTab = LibraryTab.ARTISTS,
@@ -261,6 +281,11 @@ class LibraryViewModel @Inject constructor(
 
     fun setSortOrder(order: LibrarySortOrder) {
         _sortOrder.value = order
+        scrollPositions.remove("lib_artists")
+        scrollPositions.remove("lib_playlists")
+        scrollPositions.remove("lib_all_songs")
+        _selectedArtist.value?.let { scrollPositions.remove("artist_$it") }
+        _selectedPlaylistId.value?.let { scrollPositions.remove("playlist_$it") }
     }
 
     fun selectTab(tab: LibraryTab) {
@@ -272,6 +297,9 @@ class LibraryViewModel @Inject constructor(
     }
 
     fun selectArtist(artist: String?) {
+        if (artist != null) {
+            scrollPositions.remove("artist_$artist")
+        }
         _selectedArtist.value = artist
     }
 
@@ -284,6 +312,7 @@ class LibraryViewModel @Inject constructor(
             val currentStack = _playlistStack.value
             val label = playlistName ?: "Playlist"
             if (currentStack.lastOrNull()?.first != playlistId) {
+                scrollPositions.remove("playlist_$playlistId")
                 _playlistStack.value = currentStack + (playlistId to label)
             }
             _selectedPlaylistId.value = playlistId
@@ -535,6 +564,52 @@ class LibraryViewModel @Inject constructor(
         }
     }
 
+    private fun createBackupStorageAdapter(): BackupSyncHelper.StorageAdapter {
+        return object : BackupSyncHelper.StorageAdapter {
+            override suspend fun getAllPlaylists(): List<PlaylistWithSongCount> =
+                playlistDao.getAllPlaylistsSync()
+
+            override suspend fun insertPlaylist(name: String, thumbnailUrl: String?, parentPlaylistId: Long?): Long =
+                playlistDao.insertPlaylist(
+                    PlaylistEntity(
+                        name = name,
+                        thumbnailUrl = thumbnailUrl,
+                        parentPlaylistId = parentPlaylistId
+                    )
+                )
+
+            override suspend fun updatePlaylistThumbnail(playlistId: Long, thumbnailUrl: String) =
+                playlistDao.updatePlaylistThumbnail(playlistId, thumbnailUrl)
+
+            override suspend fun getTrack(id: String): TrackEntity? =
+                trackDao.getTrackSync(id)
+
+            override suspend fun insertTrack(track: TrackEntity) =
+                trackDao.insertTrack(track)
+
+            override suspend fun updateTrack(track: TrackEntity) =
+                trackDao.updateTrack(track)
+
+            override suspend fun insertSongToPlaylistIgnore(playlistId: Long, trackId: String, addedAt: Long) =
+                playlistDao.insertSongToPlaylistIgnore(
+                    PlaylistSongCrossRef(
+                        playlistId = playlistId,
+                        trackId = trackId,
+                        addedAt = addedAt
+                    )
+                )
+
+            override suspend fun getArtist(name: String): ArtistEntity? =
+                artistDao.getArtistSync(name)
+
+            override suspend fun insertArtist(artist: ArtistEntity) =
+                artistDao.insertArtist(artist)
+
+            override fun isValidExistingImage(url: String?): Boolean =
+                isValidImageUrl(url)
+        }
+    }
+
     fun exportFullLibraryToUri(
         context: Context,
         uri: Uri,
@@ -542,46 +617,74 @@ class LibraryViewModel @Inject constructor(
     ) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val allTracks = trackDao.getSavedTracksSync()
+                val savedTracks = trackDao.getSavedTracksSync()
                 val allArtists = artistDao.getAllArtistsSync()
                 val allPlaylists = playlistDao.getAllPlaylistsSync()
+                val playlistById = allPlaylists.associateBy { it.id }
+
+                val playlistSongsMap = allPlaylists.associate { p ->
+                    p.id to playlistDao.getSongsForPlaylistSync(p.id)
+                }
+
+                // Incluir tanto canciones guardadas (isSaved=1) como canciones únicas en playlists
+                val uniqueTracksById = LinkedHashMap<String, TrackEntity>()
+                for (t in savedTracks) {
+                    uniqueTracksById[t.id] = t
+                }
+                for (songs in playlistSongsMap.values) {
+                    for (s in songs) {
+                        if (!uniqueTracksById.containsKey(s.id)) {
+                            uniqueTracksById[s.id] = s
+                        }
+                    }
+                }
+
+                val firstTrackByArtist = uniqueTracksById.values.groupBy { it.artistName.trim().lowercase() }
 
                 val fullBackup = FullLibraryBackupDto(
                     version = 1,
                     timestamp = System.currentTimeMillis(),
-                    tracks = allTracks.map {
+                    tracks = uniqueTracksById.values.map {
                         TrackExportDto(
                             videoId = it.id,
                             title = it.title,
                             artist = it.artistName,
-                            thumbnailUrl = it.thumbnailUrl,
+                            thumbnailUrl = BackupSyncHelper.normalizeExportImageUrl(it.thumbnailUrl, it.id),
                             durationMs = it.durationMs,
-                            albumName = it.albumName
+                            albumName = it.albumName,
+                            isSaved = it.isSaved
                         )
                     },
-                    artists = allArtists.map {
+                    artists = allArtists.map { artist ->
+                        val fallbackTrackId = firstTrackByArtist[artist.name.trim().lowercase()]?.firstOrNull()?.id
+                        val httpThumb = BackupSyncHelper.normalizeExportImageUrl(artist.thumbnailUrl, fallbackTrackId)
                         ArtistBackupDto(
-                            name = it.name,
-                            thumbnailUrl = it.thumbnailUrl,
-                            artistThumbnailUrl = it.thumbnailUrl
+                            name = artist.name,
+                            thumbnailUrl = httpThumb,
+                            artistThumbnailUrl = httpThumb
                         )
                     },
                     playlists = allPlaylists.map { p ->
-                        val pSongs = playlistDao.getSongsForPlaylistSync(p.id)
+                        val pSongs = playlistSongsMap[p.id].orEmpty()
+                        val firstSongId = pSongs.firstOrNull()?.id
+                        val playlistHttpThumb = BackupSyncHelper.normalizeExportImageUrl(p.thumbnailUrl, firstSongId)
+                        val parentName = p.parentPlaylistId?.let { playlistById[it]?.name }
                         PlaylistExportDto(
                             id = p.id,
                             parentPlaylistId = p.parentPlaylistId,
+                            parentName = parentName,
                             name = p.name,
-                            thumbnailUrl = p.thumbnailUrl,
-                            playlistThumbnailUrl = p.thumbnailUrl,
+                            thumbnailUrl = playlistHttpThumb,
+                            playlistThumbnailUrl = playlistHttpThumb,
                             tracks = pSongs.map { s ->
                                 TrackExportDto(
                                     videoId = s.id,
                                     title = s.title,
                                     artist = s.artistName,
-                                    thumbnailUrl = s.thumbnailUrl,
+                                    thumbnailUrl = BackupSyncHelper.normalizeExportImageUrl(s.thumbnailUrl, s.id),
                                     durationMs = s.durationMs,
-                                    albumName = s.albumName
+                                    albumName = s.albumName,
+                                    isSaved = s.isSaved
                                 )
                             }
                         )
@@ -627,48 +730,19 @@ class LibraryViewModel @Inject constructor(
 
                 val jsonElement = json.parseToJsonElement(cleanedJson)
                 var importedTracksCount = 0
-                var importedPlaylistsCount = 0
 
                 // Caso 1: FullLibraryBackupDto (tiene "tracks" o "artists")
                 if (jsonElement is JsonObject && ("tracks" in jsonElement || "artists" in jsonElement)) {
                     val fullBackup = json.decodeFromJsonElement(FullLibraryBackupDto.serializer(), jsonElement)
+                    val storage = createBackupStorageAdapter()
 
                     for (trackDto in fullBackup.tracks) {
-                        val videoId = trackDto.videoId.trim()
-                        if (videoId.isEmpty()) continue
-
-                        val existing = trackDao.getTrackSync(videoId)
-                        val thumbUrl = trackDto.thumbnailUrl?.takeIf { isValidImageUrl(it) }
-                            ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
-                        if (existing == null) {
-                            val newEntity = TrackEntity(
-                                id = videoId,
-                                title = trackDto.title.ifBlank { "Sin título" },
-                                artistName = trackDto.artist.ifBlank { "Desconocido" },
-                                albumName = trackDto.albumName ?: "Sencillos",
-                                durationMs = trackDto.durationMs,
-                                thumbnailUrl = thumbUrl,
-                                isSaved = true,
-                                isDownloaded = false,
-                                timestamp = System.currentTimeMillis()
-                            )
-                            trackDao.insertTrack(newEntity)
-                            importedTracksCount++
-                        } else {
-                            val updatedTitle = if (trackDto.title.isNotBlank() && !trackDto.title.startsWith("Pista ") && trackDto.title != "Desconocido") trackDto.title else existing.title
-                            val updatedArtist = if (trackDto.artist.isNotBlank() && trackDto.artist != "Desconocido" && trackDto.artist != "Artista Desconocido") trackDto.artist else existing.artistName
-                            val updatedDuration = if (trackDto.durationMs > 0) trackDto.durationMs else existing.durationMs
-                            val updatedThumb = if (!thumbUrl.isNullOrBlank()) thumbUrl else existing.thumbnailUrl
-                            trackDao.updateTrack(
-                                existing.copy(
-                                    title = updatedTitle,
-                                    artistName = updatedArtist,
-                                    durationMs = updatedDuration,
-                                    thumbnailUrl = updatedThumb,
-                                    isSaved = true
-                                )
-                            )
-                        }
+                        val inserted = BackupSyncHelper.upsertTrackPreservingLocal(
+                            trackDto = trackDto,
+                            defaultSavedWhenNull = true,
+                            storage = storage
+                        )
+                        if (inserted) importedTracksCount++
                     }
 
                     for (artistDto in fullBackup.artists) {
@@ -698,93 +772,12 @@ class LibraryViewModel @Inject constructor(
                         }
                     }
 
-                    val existingPlaylists = playlistDao.getAllPlaylistsSync()
-                    val oldIdToNewId = mutableMapOf<Long, Long>()
-                    val importedPlaylistPairs = mutableListOf<Pair<PlaylistExportDto, Long>>()
+                    val playlistResult = BackupSyncHelper.importPlaylistsIdempotent(
+                        dtos = fullBackup.playlists,
+                        storage = storage
+                    )
 
-                    // Primera pasada: insertar todas las playlists (padres e hijos) y sus canciones
-                    for (p in fullBackup.playlists) {
-                        val playlistName = p.name.trim().ifEmpty { "Playlist Importada" }
-                        val thumb = p.playlistThumbnailUrl?.takeIf { isValidImageUrl(it) }
-                            ?: p.thumbnailUrl?.takeIf { isValidImageUrl(it) }
-                        val existingPlaylist = if (p.parentPlaylistId == null) {
-                            existingPlaylists.firstOrNull {
-                                it.parentPlaylistId == null && it.name.equals(playlistName, ignoreCase = true)
-                            }
-                        } else {
-                            null
-                        }
-                        val playlistId = existingPlaylist?.id ?: playlistDao.insertPlaylist(
-                            PlaylistEntity(
-                                name = playlistName,
-                                thumbnailUrl = thumb,
-                                parentPlaylistId = null
-                            )
-                        )
-                        if (p.id != null) {
-                            oldIdToNewId[p.id!!] = playlistId
-                        }
-                        importedPlaylistPairs.add(p to playlistId)
-
-                        if (existingPlaylist != null && existingPlaylist.thumbnailUrl.isNullOrBlank() && !thumb.isNullOrBlank()) {
-                            playlistDao.updatePlaylistThumbnail(existingPlaylist.id, thumb)
-                        }
-                        if (existingPlaylist == null) importedPlaylistsCount++
-
-                        for (trackDto in p.tracks) {
-                            val videoId = trackDto.videoId.trim()
-                            if (videoId.isEmpty()) continue
-
-                            val thumbUrl = trackDto.thumbnailUrl?.takeIf { isValidImageUrl(it) }
-                                ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
-                            val existingTrack = trackDao.getTrackSync(videoId)
-                            if (existingTrack == null) {
-                                trackDao.insertTrack(
-                                    TrackEntity(
-                                        id = videoId,
-                                        title = trackDto.title.ifBlank { "Sin título" },
-                                        artistName = trackDto.artist.ifBlank { "Desconocido" },
-                                        albumName = trackDto.albumName ?: "Sencillos",
-                                        durationMs = trackDto.durationMs,
-                                        thumbnailUrl = thumbUrl,
-                                        isSaved = false,
-                                        timestamp = System.currentTimeMillis()
-                                    )
-                                )
-                            } else {
-                                val updatedTitle = if (trackDto.title.isNotBlank() && !trackDto.title.startsWith("Pista ") && trackDto.title != "Desconocido") trackDto.title else existingTrack.title
-                                val updatedArtist = if (trackDto.artist.isNotBlank() && trackDto.artist != "Desconocido" && trackDto.artist != "Artista Desconocido") trackDto.artist else existingTrack.artistName
-                                val updatedDuration = if (trackDto.durationMs > 0) trackDto.durationMs else existingTrack.durationMs
-                                val updatedThumb = if (!thumbUrl.isNullOrBlank()) thumbUrl else existingTrack.thumbnailUrl
-                                trackDao.updateTrack(
-                                    existingTrack.copy(
-                                        title = updatedTitle,
-                                        artistName = updatedArtist,
-                                        durationMs = updatedDuration,
-                                        thumbnailUrl = updatedThumb
-                                    )
-                                )
-                            }
-                            playlistDao.insertSongToPlaylist(
-                                PlaylistSongCrossRef(
-                                    playlistId = playlistId,
-                                    trackId = videoId,
-                                    addedAt = System.currentTimeMillis()
-                                )
-                            )
-                        }
-                    }
-
-                    // Segunda pasada: restaurar relaciones parentPlaylistId con los IDs generados por Room
-                    for ((dto, newId) in importedPlaylistPairs) {
-                        val oldParentId = dto.parentPlaylistId ?: continue
-                        val mappedParentId = oldIdToNewId[oldParentId]
-                        if (mappedParentId != null && mappedParentId != newId) {
-                            playlistDao.updateParentPlaylistId(newId, mappedParentId)
-                        }
-                    }
-
-                    val msg = "Biblioteca importada: $importedTracksCount canciones y $importedPlaylistsCount playlists nuevas"
+                    val msg = "Biblioteca importada: $importedTracksCount canciones y ${playlistResult.newPlaylistsCount} playlists nuevas"
                     withContext(Dispatchers.Main) { onResult(true, msg) }
                     return@launch
                 }
@@ -808,17 +801,19 @@ class LibraryViewModel @Inject constructor(
     ) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
+                val firstTrack = tracks.firstOrNull()
                 val dto = PlaylistExportDto(
                     name = playlistName,
-                    thumbnailUrl = tracks.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl,
+                    thumbnailUrl = BackupSyncHelper.normalizeExportImageUrl(firstTrack?.thumbnailUrl, firstTrack?.id),
                     tracks = tracks.map {
                         TrackExportDto(
                             videoId = it.id,
                             title = it.title,
                             artist = it.artistName,
-                            thumbnailUrl = it.thumbnailUrl,
+                            thumbnailUrl = BackupSyncHelper.normalizeExportImageUrl(it.thumbnailUrl, it.id),
                             durationMs = it.durationMs,
-                            albumName = it.albumName
+                            albumName = it.albumName,
+                            isSaved = it.isSaved
                         )
                     }
                 )
@@ -842,23 +837,29 @@ class LibraryViewModel @Inject constructor(
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 val allPlaylists = playlistDao.getAllPlaylistsSync()
+                val playlistById = allPlaylists.associateBy { it.id }
                 val backupDto = PlaylistBackupDto(
                     version = 1,
                     playlists = allPlaylists.map { p ->
                         val songs = playlistDao.getSongsForPlaylistSync(p.id)
+                        val firstSongId = songs.firstOrNull()?.id
+                        val httpThumb = BackupSyncHelper.normalizeExportImageUrl(p.thumbnailUrl, firstSongId)
                         PlaylistExportDto(
                             id = p.id,
                             parentPlaylistId = p.parentPlaylistId,
+                            parentName = p.parentPlaylistId?.let { playlistById[it]?.name },
                             name = p.name,
-                            thumbnailUrl = p.thumbnailUrl,
+                            thumbnailUrl = httpThumb,
+                            playlistThumbnailUrl = httpThumb,
                             tracks = songs.map { s ->
                                 TrackExportDto(
                                     videoId = s.id,
                                     title = s.title,
                                     artist = s.artistName,
-                                    thumbnailUrl = s.thumbnailUrl,
+                                    thumbnailUrl = BackupSyncHelper.normalizeExportImageUrl(s.thumbnailUrl, s.id),
                                     durationMs = s.durationMs,
-                                    albumName = s.albumName
+                                    albumName = s.albumName,
+                                    isSaved = s.isSaved
                                 )
                             }
                         )
@@ -919,101 +920,16 @@ class LibraryViewModel @Inject constructor(
                     throw IllegalStateException("No se encontraron playlists válidas en el archivo.")
                 }
 
-                val oldIdToNewId = mutableMapOf<Long, Long>()
-                val importedPlaylistPairs = mutableListOf<Pair<PlaylistExportDto, Long>>()
+                val storage = createBackupStorageAdapter()
+                val result = BackupSyncHelper.importPlaylistsIdempotent(
+                    dtos = playlistsToImport,
+                    storage = storage
+                )
 
-                // Primera pasada: insertar todas las playlists y sus canciones
-                for (p in playlistsToImport) {
-                    val playlistName = p.name.trim().ifEmpty { "Playlist Importada" }
-                    val newPlaylistId = playlistDao.insertPlaylist(
-                        PlaylistEntity(
-                            name = playlistName,
-                            thumbnailUrl = (p.playlistThumbnailUrl ?: p.thumbnailUrl)?.takeIf { isValidImageUrl(it) },
-                            parentPlaylistId = null
-                        )
-                    )
-                    if (p.id != null) {
-                        oldIdToNewId[p.id!!] = newPlaylistId
-                    }
-                    importedPlaylistPairs.add(p to newPlaylistId)
-
-                    for (trackDto in p.tracks) {
-                        val videoId = trackDto.videoId.trim()
-                        if (videoId.isEmpty()) continue
-
-                        val thumbUrl = trackDto.thumbnailUrl?.takeIf { it.isNotBlank() }
-                            ?: "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
-                        val existing = trackDao.getTrackSync(videoId)
-                        if (existing == null) {
-                            val isRealAlbum = !trackDto.albumName.isNullOrBlank() &&
-                                    !trackDto.albumName.equals(trackDto.artist, ignoreCase = true) &&
-                                    !trackDto.albumName.equals("Sencillos", ignoreCase = true) &&
-                                    !trackDto.albumName.equals("YouTube", ignoreCase = true)
-                            val effectiveAlbum = if (isRealAlbum) trackDto.albumName else "Sencillos"
-
-                            val newEntity = TrackEntity(
-                                id = videoId,
-                                title = trackDto.title.ifBlank { "Sin título" },
-                                artistName = trackDto.artist.ifBlank { "Desconocido" },
-                                albumName = effectiveAlbum,
-                                durationMs = trackDto.durationMs,
-                                thumbnailUrl = thumbUrl,
-                                format = null,
-                                isDownloaded = false,
-                                isSaved = false,
-                                localPath = null,
-                                timestamp = System.currentTimeMillis()
-                            )
-                            trackDao.insertTrack(newEntity)
-                        } else {
-                            val updatedTitle = if (trackDto.title.isNotBlank() && !trackDto.title.startsWith("Pista ") && trackDto.title != "Desconocido") trackDto.title else existing.title
-                            val updatedArtist = if (trackDto.artist.isNotBlank() && trackDto.artist != "Desconocido" && trackDto.artist != "Artista Desconocido") trackDto.artist else existing.artistName
-                            val updatedDuration = if (trackDto.durationMs > 0) trackDto.durationMs else existing.durationMs
-                            val updatedThumb = if (!thumbUrl.isNullOrBlank()) thumbUrl else existing.thumbnailUrl
-                            trackDao.updateTrack(
-                                existing.copy(
-                                    title = updatedTitle,
-                                    artistName = updatedArtist,
-                                    durationMs = updatedDuration,
-                                    thumbnailUrl = updatedThumb
-                                )
-                            )
-                        }
-
-                        playlistDao.insertSongToPlaylist(
-                            PlaylistSongCrossRef(
-                                playlistId = newPlaylistId,
-                                trackId = videoId,
-                                addedAt = System.currentTimeMillis()
-                            )
-                        )
-                    }
-
-                    val thumb = (p.playlistThumbnailUrl ?: p.thumbnailUrl)?.takeIf { it.isNotBlank() }
-                    if (!thumb.isNullOrBlank()) {
-                        playlistDao.updatePlaylistThumbnail(newPlaylistId, thumb)
-                    } else {
-                        val firstThumb = p.tracks.firstOrNull { !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl
-                            ?: p.tracks.firstOrNull()?.let { "https://i.ytimg.com/vi/${it.videoId}/hqdefault.jpg" }
-                        if (!firstThumb.isNullOrBlank()) {
-                            playlistDao.updatePlaylistThumbnail(newPlaylistId, firstThumb)
-                        }
-                    }
-                }
-
-                // Segunda pasada: restaurar relaciones parentPlaylistId con los IDs generados por Room
-                for ((dto, newId) in importedPlaylistPairs) {
-                    val oldParentId = dto.parentPlaylistId ?: continue
-                    val mappedParentId = oldIdToNewId[oldParentId]
-                    if (mappedParentId != null && mappedParentId != newId) {
-                        playlistDao.updateParentPlaylistId(newId, mappedParentId)
-                    }
-                }
-
-                val msg = if (playlistsToImport.size == 1) {
+                val msg = if (playlistsToImport.size == 1 && result.newPlaylistsCount <= 1) {
                     "Playlist '${playlistsToImport.first().name}' importada con éxito (${playlistsToImport.first().tracks.size} canciones)"
                 } else {
-                    "${playlistsToImport.size} Playlists importadas con éxito"
+                    "${result.newPlaylistsCount} playlists nuevas y ${result.reusedPlaylistsCount} existentes actualizadas"
                 }
                 withContext(Dispatchers.Main) { onResult(true, msg) }
             } catch (e: Exception) {
@@ -1025,9 +941,26 @@ class LibraryViewModel @Inject constructor(
     }
 
     fun downloadAll(tracks: List<Track>) {
+        if (tracks.isEmpty()) return
         viewModelScope.launch {
-            tracks.forEach { track ->
-                downloadRepository.download(track)
+            if (mobileDataWarningManager.shouldWarnForTracks(tracks.map { it.trackId })) {
+                val count = tracks.size
+                mobileDataWarningManager.requestConfirmation(
+                    trackId = tracks.first().trackId,
+                    trackTitle = "$count ${if (count == 1) "canción" else "canciones"}",
+                    isDownload = true,
+                    onContinue = {
+                        viewModelScope.launch {
+                            tracks.forEach { track ->
+                                downloadRepository.download(track)
+                            }
+                        }
+                    }
+                )
+            } else {
+                tracks.forEach { track ->
+                    downloadRepository.download(track)
+                }
             }
         }
     }

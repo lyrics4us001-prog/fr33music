@@ -13,6 +13,7 @@ import com.fr33music.core.domain.model.AlbumCard
 import com.fr33music.core.domain.model.ChannelCard
 import com.fr33music.core.domain.model.ExtractorError
 import com.fr33music.core.domain.model.LookingSearchResult
+import com.fr33music.core.domain.model.ScrollPosition
 import com.fr33music.core.domain.model.Track
 import com.fr33music.core.extractor.SearchSource
 import com.fr33music.core.player.PlayerRepository
@@ -40,8 +41,17 @@ class SearchViewModel @Inject constructor(
     private val searchHistoryDao: SearchHistoryDao
 ) : ViewModel() {
 
-    var albumScrollIndex: Int = 0
-    var albumScrollOffset: Int = 0
+    private val scrollPositions = mutableMapOf<String, ScrollPosition>()
+
+    fun getScrollPosition(key: String): ScrollPosition = scrollPositions[key] ?: ScrollPosition()
+
+    fun saveScrollPosition(key: String, position: ScrollPosition) {
+        scrollPositions[key] = position
+    }
+
+    fun clearScrollPosition(key: String) {
+        scrollPositions.remove(key)
+    }
 
     private val _query = MutableStateFlow("")
     val query: StateFlow<String> = _query.asStateFlow()
@@ -98,6 +108,7 @@ class SearchViewModel @Inject constructor(
         _channelError.value = null
         _channelTotalVideos.value = null
         if (channel != null) {
+            scrollPositions.remove("channel_${channel.channelId}")
             _channelUploads.value = emptyList()
             channelUploadsNextPageToken = null
             _channelSearchResults.value = emptyList()
@@ -273,6 +284,7 @@ class SearchViewModel @Inject constructor(
     fun selectAlbum(album: AlbumCard?) {
         _selectedAlbum.value = album
         if (album != null) {
+            scrollPositions.remove("ext_playlist_${album.url ?: album.title}")
             viewModelScope.launch {
                 try {
                     _isLoadingAlbum.value = true
@@ -397,6 +409,7 @@ class SearchViewModel @Inject constructor(
             _uiState.value = SearchUiState.Idle
             return
         }
+        scrollPositions.remove("search_results")
 
         _suggestions.value = emptyList()
 

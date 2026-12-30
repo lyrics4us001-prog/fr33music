@@ -4,27 +4,52 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.util.Log
 import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.StartOffset
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.keyframes
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -40,12 +65,15 @@ import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.DownloadDone
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlaylistAdd
@@ -54,14 +82,19 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.SwapHoriz
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
@@ -79,34 +112,56 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import androidx.core.content.FileProvider
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import java.io.File
+import com.fr33music.core.database.lyrics.RomajiEngines
 import com.fr33music.core.lyrics.LrcParser
+import com.fr33music.core.lyrics.LyricLine
 import com.fr33music.core.database.dao.PlaylistWithSongCount
 import com.fr33music.core.database.download.DownloadState
 import com.fr33music.core.database.entity.DownloadStatus
 import com.fr33music.core.designsystem.component.TrackThumbnail
 import com.fr33music.core.designsystem.theme.ColorBackground
 import com.fr33music.core.designsystem.theme.ColorError
+import com.fr33music.core.designsystem.theme.ColorGlassBorder
+import com.fr33music.core.designsystem.theme.ColorGlassSurface
 import com.fr33music.core.designsystem.theme.ColorPrimary
 import com.fr33music.core.designsystem.theme.ColorSurface
 import com.fr33music.core.designsystem.theme.ColorSurfaceVariant
+import com.fr33music.core.designsystem.theme.ColorTextArtist
 import com.fr33music.core.designsystem.theme.ColorTextPrimary
 import com.fr33music.core.designsystem.theme.ColorTextSecondary
 import com.fr33music.core.designsystem.theme.ColorTextTertiary
+import com.fr33music.core.designsystem.theme.CoverColors
+import com.fr33music.core.designsystem.theme.Fr33NumericStyle
 import com.fr33music.core.designsystem.theme.Fr33Radius
 import com.fr33music.core.designsystem.theme.Fr33Spacing
 import com.fr33music.core.designsystem.theme.Fr33Typography
+import com.fr33music.core.designsystem.theme.rememberCoverColors
 import com.fr33music.core.domain.model.Track
 import java.util.Locale
 
@@ -129,365 +184,339 @@ fun PlayerScreen(
 
     BackHandler(enabled = true) {
         if (uiState.showLyricsSheet) {
+            Log.d("Fr33Playback", "Back en PlayerScreen -> cerrar hoja de letras")
             viewModel.closeLyrics()
         } else {
+            Log.d("Fr33Playback", "Back en PlayerScreen -> colapsar overlay (sin pausar/recargar)")
             onCollapse()
         }
     }
 
-    var isDraggingSlider by remember { mutableStateOf(false) }
-    var dragPositionMs by remember { mutableFloatStateOf(0f) }
+    val stableTrackId = track?.trackId
+    val stableThumbnailUrl = remember(stableTrackId) { track?.thumbnailUrl }
+    val coverColors = rememberCoverColors(
+        trackId = stableTrackId,
+        thumbnailUrl = stableThumbnailUrl
+    )
+    val previewParsedLrc = remember(stableTrackId, uiState.syncedLyrics) {
+        LrcParser.parseWithMetadata(uiState.syncedLyrics)
+    }
+    val previewParsedLines = previewParsedLrc.lines
 
-    // Contenedor raíz con fondo sólido 0xFF030303 que consume todos los toques para evitar click-through
-    Box(
+    // Contenedor raíz con degradado atmosférico dinámico hacia #09090C
+    BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFF030303))
+            .background(
+                Brush.verticalGradient(
+                    colorStops = arrayOf(
+                        0.0f to coverColors.primary,
+                        0.58f to coverColors.secondary,
+                        1.0f to ColorBackground
+                    )
+                )
+            )
             .pointerInput(Unit) {
                 detectTapGestures {
                     // Consumir el toque
                 }
             }
     ) {
+        val coverHeight = (maxHeight * 0.50f).coerceIn(260.dp, 420.dp)
+
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = Fr33Spacing.large, vertical = Fr33Spacing.medium),
+            modifier = Modifier.fillMaxSize(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Top Bar: Down arrow button to collapse & Share & Add to Playlist button
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(onClick = onCollapse) {
-                    Icon(
-                        imageVector = Icons.Default.KeyboardArrowDown,
-                        contentDescription = "Minimizar",
-                        tint = ColorTextPrimary,
-                        modifier = Modifier.size(32.dp)
-                    )
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    IconButton(
-                        onClick = { showShareSheet = true },
-                        enabled = track != null
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Share,
-                            contentDescription = "Compartir canción",
-                            tint = if (track != null) ColorTextPrimary else ColorTextTertiary,
-                            modifier = Modifier.size(26.dp)
-                        )
-                    }
-
-                    IconButton(
-                        onClick = { showAddToPlaylistDialog = true },
-                        enabled = track != null
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PlaylistAdd,
-                            contentDescription = "Añadir a playlist",
-                            tint = if (track != null) ColorTextPrimary else ColorTextTertiary,
-                            modifier = Modifier.size(28.dp)
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(Fr33Spacing.medium))
-
-            // Large Artwork
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = Fr33Spacing.large)
-                    .aspectRatio(1f)
-                    .pointerInput(Unit) {
-                        detectTapGestures {
-                            // Consumir el toque en la carátula
-                        }
-                    },
-                contentAlignment = Alignment.Center
-            ) {
-                TrackThumbnail(
-                    thumbnailUrl = track?.thumbnailUrl,
-                    trackId = track?.trackId,
-                    contentDescription = track?.title,
-                    size = 320.dp,
-                    shapeRadius = Fr33Radius.large,
-                    modifier = Modifier.fillMaxSize()
-                )
-
-                if (uiState.isLoading) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(ColorBackground.copy(alpha = 0.5f)),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        CircularProgressIndicator(
-                            color = ColorPrimary,
-                            modifier = Modifier.size(48.dp)
-                        )
-                    }
-                }
-            }
-
-            Spacer(modifier = Modifier.height(Fr33Spacing.large))
-
-            // Title, Artist y Botón de Favorito / Guardar en Biblioteca (Corazón)
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = Fr33Spacing.small),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = track?.title ?: "Sin reproducción",
-                        style = Fr33Typography.headlineMedium,
-                        color = ColorTextPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-
-                    Spacer(modifier = Modifier.height(Fr33Spacing.extraSmall))
-
-                    Text(
-                        text = track?.artistName ?: "Selecciona una canción",
-                        style = Fr33Typography.bodyLarge,
-                        color = ColorTextSecondary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                // Botón Guardar en Biblioteca (Corazón)
-                IconButton(
-                    onClick = viewModel::toggleSave,
-                    enabled = track != null
-                ) {
-                    Icon(
-                        imageVector = if (uiState.isSaved) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                        contentDescription = if (uiState.isSaved) "Guardado en biblioteca" else "Guardar en biblioteca",
-                        tint = if (uiState.isSaved) ColorPrimary else ColorTextSecondary,
-                        modifier = Modifier.size(28.dp)
-                    )
-                }
-            }
-
-            if (uiState.error != null) {
-                Spacer(modifier = Modifier.height(Fr33Spacing.small))
-                Text(
-                    text = uiState.error.orEmpty(),
-                    style = Fr33Typography.bodyMedium,
-                    color = ColorError,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            Spacer(modifier = Modifier.height(Fr33Spacing.medium))
-
-            // Position Slider & Timers
-            val hasValidDuration = uiState.durationMs > 0L
-            val totalDuration = if (hasValidDuration) uiState.durationMs.toFloat() else 1f
-            val currentPosition = if (isDraggingSlider) {
-                dragPositionMs
-            } else if (hasValidDuration) {
-                uiState.positionMs.toFloat().coerceIn(0f, totalDuration)
-            } else {
-                0f
-            }
-
-            Slider(
-                value = if (hasValidDuration) currentPosition.coerceIn(0f, totalDuration) else 0f,
-                onValueChange = { newValue ->
-                    if (hasValidDuration) {
-                        isDraggingSlider = true
-                        dragPositionMs = newValue
-                    }
+            PlayerCoverHeader(
+                trackId = stableTrackId,
+                thumbnailUrl = stableThumbnailUrl,
+                title = track?.title,
+                coverColors = coverColors,
+                coverHeight = coverHeight,
+                isLoadingProvider = { uiState.isLoading },
+                hasTrack = track != null,
+                onCollapse = {
+                    Log.d("Fr33Playback", "Botón minimizar PlayerScreen")
+                    onCollapse()
                 },
-                onValueChangeFinished = {
-                    if (hasValidDuration) {
-                        viewModel.seekTo(dragPositionMs.toLong())
-                        isDraggingSlider = false
-                    }
-                },
-                enabled = hasValidDuration,
-                valueRange = 0f..totalDuration,
-                modifier = Modifier.fillMaxWidth(),
-                colors = SliderDefaults.colors(
-                    thumbColor = ColorPrimary,
-                    activeTrackColor = ColorPrimary,
-                    inactiveTrackColor = ColorSurfaceVariant
-                )
+                onShare = { showShareSheet = true },
+                onAddToPlaylist = { showAddToPlaylistDialog = true }
             )
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween
+            // Bloque inferior de información, progreso, controles y preview de karaoke
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+                    .padding(horizontal = Fr33Spacing.large)
+                    .padding(bottom = Fr33Spacing.medium),
+                verticalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(
-                    text = formatDuration(currentPosition.toLong()),
-                    style = Fr33Typography.labelSmall,
-                    color = ColorTextTertiary
-                )
-                Text(
-                    text = formatDuration(uiState.durationMs),
-                    style = Fr33Typography.labelSmall,
-                    color = ColorTextTertiary
-                )
-            }
+                val isDownloaded = downloadState is DownloadState.Completed || uiState.isDownloaded
+                val isDownloading = downloadState is DownloadState.Downloading || downloadState is DownloadState.Queued
+                val isDownloadError = downloadState is DownloadState.Error
+                val completedPath = (downloadState as? DownloadState.Completed)?.localPath
+                val qualityBadge = remember(track?.trackId, completedPath, isDownloaded) {
+                    when {
+                        completedPath?.endsWith(".m4a", true) == true -> "M4A · OFFLINE"
+                        isDownloaded -> "OPUS · OFFLINE"
+                        else -> "OPUS · 160 kbps"
+                    }
+                }
 
-            Spacer(modifier = Modifier.height(Fr33Spacing.medium))
-
-            // Playback Controls Row
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Shuffle (Aleatorio sin repetir hasta agotar cola)
-                IconButton(
-                    onClick = viewModel::toggleShuffle,
-                    enabled = track != null
+                // Título + badge de calidad + artista + botones glassmorphic derecha
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Shuffle,
-                        contentDescription = "Aleatorio",
-                        tint = if (uiState.isShuffle) ColorPrimary else ColorTextTertiary,
-                        modifier = Modifier.size(28.dp)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = track?.title ?: "Sin reproducción",
+                                style = Fr33Typography.headlineMedium,
+                                color = ColorTextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            if (track != null) {
+                                Spacer(modifier = Modifier.width(Fr33Spacing.small))
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = ColorGlassSurface,
+                                    border = BorderStroke(1.dp, ColorGlassBorder)
+                                ) {
+                                    Text(
+                                        text = qualityBadge,
+                                        style = Fr33Typography.labelSmall.copy(fontSize = 10.sp),
+                                        color = ColorTextArtist,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(4.dp))
+
+                        Text(
+                            text = track?.artistName ?: "Selecciona una canción",
+                            style = Fr33Typography.bodyLarge,
+                            color = ColorTextArtist,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.width(Fr33Spacing.small))
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(Fr33Spacing.small)) {
+                        GlassCircleButton(
+                            onClick = viewModel::toggleSave,
+                            enabled = track != null
+                        ) {
+                            Icon(
+                                imageVector = if (uiState.isSaved) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                contentDescription = if (uiState.isSaved) "Guardado en biblioteca" else "Guardar en biblioteca",
+                                tint = if (uiState.isSaved) ColorPrimary else ColorTextPrimary,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                        GlassCircleButton(
+                            onClick = { showAddToPlaylistDialog = true },
+                            enabled = track != null
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.MoreHoriz,
+                                contentDescription = "Más acciones",
+                                tint = if (track != null) ColorTextPrimary else ColorTextTertiary,
+                                modifier = Modifier.size(21.dp)
+                            )
+                        }
+                    }
+                }
+
+                if (uiState.error != null) {
+                    Text(
+                        text = uiState.error.orEmpty(),
+                        style = Fr33Typography.bodySmall,
+                        color = ColorError,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                // Previous
-                IconButton(
-                    onClick = viewModel::previous,
-                    enabled = track != null
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.SkipPrevious,
-                        contentDescription = "Anterior",
-                        tint = if (track != null) ColorTextPrimary else ColorTextTertiary,
-                        modifier = Modifier.size(40.dp)
-                    )
-                }
+                PlayerProgressBar(
+                    positionMsProvider = { uiState.positionMs },
+                    durationMs = uiState.durationMs,
+                    onSeekTo = viewModel::seekTo
+                )
 
-                // Play / Pause (Large Primary Button)
-                Box(
-                    modifier = Modifier
-                        .size(68.dp)
-                        .clip(CircleShape)
-                        .background(ColorPrimary),
-                    contentAlignment = Alignment.Center
+                // Controles de reproducción equilibrados
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     IconButton(
-                        onClick = viewModel::togglePlayPause,
-                        enabled = track != null,
-                        modifier = Modifier.size(68.dp)
+                        onClick = viewModel::toggleShuffle,
+                        enabled = track != null
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(
+                                imageVector = Icons.Default.Shuffle,
+                                contentDescription = "Aleatorio",
+                                tint = if (uiState.isShuffle) ColorPrimary else ColorTextSecondary,
+                                modifier = Modifier.size(24.dp)
+                            )
+                            if (uiState.isShuffle) {
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .size(4.dp)
+                                        .clip(CircleShape)
+                                        .background(ColorPrimary)
+                                )
+                            }
+                        }
+                    }
+
+                    IconButton(
+                        onClick = viewModel::previous,
+                        enabled = track != null
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.SkipPrevious,
+                            contentDescription = "Anterior",
+                            tint = if (track != null) ColorTextPrimary else ColorTextTertiary,
+                            modifier = Modifier.size(36.dp)
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .size(68.dp)
+                            .shadow(
+                                elevation = 16.dp,
+                                shape = CircleShape,
+                                ambientColor = ColorPrimary.copy(alpha = 0.6f),
+                                spotColor = ColorPrimary.copy(alpha = 0.7f)
+                            )
+                            .clip(CircleShape)
+                            .background(ColorPrimary)
+                            .clickable(enabled = track != null) { viewModel.togglePlayPause() },
+                        contentAlignment = Alignment.Center
                     ) {
                         Icon(
                             imageVector = if (uiState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                             contentDescription = if (uiState.isPlaying) "Pausar" else "Reproducir",
                             tint = ColorTextPrimary,
+                            modifier = Modifier.size(34.dp)
+                        )
+                    }
+
+                    IconButton(
+                        onClick = viewModel::next,
+                        enabled = track != null
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.SkipNext,
+                            contentDescription = "Siguiente",
+                            tint = if (track != null) ColorTextPrimary else ColorTextTertiary,
                             modifier = Modifier.size(36.dp)
                         )
                     }
-                }
 
-                // Next
-                IconButton(
-                    onClick = viewModel::next,
-                    enabled = track != null
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.SkipNext,
-                        contentDescription = "Siguiente",
-                        tint = if (track != null) ColorTextPrimary else ColorTextTertiary,
-                        modifier = Modifier.size(40.dp)
-                    )
-                }
-
-                // Espaciador para equilibrar visualmente el botón Shuffle del extremo izquierdo
-                Spacer(modifier = Modifier.size(48.dp))
-            }
-
-            Spacer(modifier = Modifier.height(Fr33Spacing.medium))
-
-            // Fila de acciones secundarias: Descargar y Letras
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                // Botón Descargar
-                val isDownloaded = downloadState is DownloadState.Completed || uiState.isDownloaded
-                val isDownloading = downloadState is DownloadState.Downloading || downloadState is DownloadState.Queued
-                val isError = downloadState is DownloadState.Error
-                val canDownload = track != null && !isDownloaded && !isDownloading
-
-                IconButton(
-                    onClick = viewModel::downloadCurrentTrack,
-                    enabled = canDownload
-                ) {
-                    when {
-                        isDownloaded -> {
-                            Icon(
-                                imageVector = Icons.Default.DownloadDone,
-                                contentDescription = "Descargado offline",
-                                tint = ColorPrimary,
-                                modifier = Modifier.size(26.dp)
-                            )
-                        }
-                        isDownloading -> {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(22.dp),
-                                color = ColorPrimary,
-                                strokeWidth = 2.dp
-                            )
-                        }
-                        isError -> {
-                            Icon(
-                                imageVector = Icons.Default.Download,
-                                contentDescription = "Error al descargar. Toca para reintentar.",
-                                tint = ColorPrimary,
-                                modifier = Modifier.size(26.dp)
-                            )
-                        }
-                        else -> {
-                            Icon(
-                                imageVector = Icons.Default.Download,
-                                contentDescription = "Descargar audio OPUS",
-                                tint = if (track != null) ColorTextSecondary else ColorTextTertiary,
-                                modifier = Modifier.size(26.dp)
-                            )
+                    val canDownload = track != null && !isDownloaded && !isDownloading
+                    IconButton(
+                        onClick = viewModel::downloadCurrentTrack,
+                        enabled = canDownload
+                    ) {
+                        when {
+                            isDownloaded -> {
+                                Icon(
+                                    imageVector = Icons.Default.DownloadDone,
+                                    contentDescription = "Descargado offline",
+                                    tint = ColorPrimary,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                            isDownloading -> {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(20.dp),
+                                    color = ColorPrimary,
+                                    strokeWidth = 2.dp
+                                )
+                            }
+                            isDownloadError -> {
+                                Icon(
+                                    imageVector = Icons.Default.Download,
+                                    contentDescription = "Error al descargar. Toca para reintentar.",
+                                    tint = ColorPrimary,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                            else -> {
+                                Icon(
+                                    imageVector = Icons.Default.Download,
+                                    contentDescription = "Descargar audio OPUS",
+                                    tint = if (track != null) ColorTextSecondary else ColorTextTertiary,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
                         }
                     }
                 }
 
-                // Botón Letras
-                IconButton(
-                    onClick = viewModel::openLyrics,
-                    enabled = track != null
-                ) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Article,
-                        contentDescription = "Ver letras",
-                        tint = if (track != null) ColorTextSecondary else ColorTextTertiary,
-                        modifier = Modifier.size(26.dp)
-                    )
-                }
+                KaraokePreviewCard(
+                    trackId = stableTrackId,
+                    hasTrack = track != null,
+                    isPlaying = uiState.isPlaying,
+                    parsedLines = previewParsedLines,
+                    lrcOffsetMs = previewParsedLrc.offsetMs,
+                    manualOffsetMs = uiState.lyricsOffsetMs,
+                    fallbackPositionMs = uiState.positionMs,
+                    currentPositionMsProvider = viewModel::currentPlayerPositionMs,
+                    onOpenLyrics = viewModel::openLyrics
+                )
             }
+
+
         }
 
         // ModalBottomSheet para mostrar la letra de la canción (Estilo YouTube Music con Mini Player y Traducción)
         if (uiState.showLyricsSheet) {
             val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
             val translationState by viewModel.translationState.collectAsStateWithLifecycle()
+            val lyricsDisplayMode by viewModel.lyricsDisplayMode.collectAsStateWithLifecycle()
+            val romajiState by viewModel.romajiState.collectAsStateWithLifecycle()
+            val romajiCandidates by viewModel.romajiCandidates.collectAsStateWithLifecycle()
+            val isLoadingRomajiCandidates by viewModel.isLoadingRomajiCandidates.collectAsStateWithLifecycle()
+            val candidates by viewModel.lyricsCandidates.collectAsStateWithLifecycle()
+            val isLoadingCandidates by viewModel.isLoadingCandidates.collectAsStateWithLifecycle()
+            var showVersionPickerDialog by remember { mutableStateOf(false) }
+            var showRomajiEditorDialog by remember { mutableStateOf(false) }
+
+            // Muestreo de alta frecuencia (~70ms) aislado en el sheet de Karaoke para no recomponer portada ni fondo
+            var karaokePositionMs by remember(track?.trackId) {
+                androidx.compose.runtime.mutableLongStateOf(viewModel.currentPlayerPositionMs())
+            }
+            LaunchedEffect(uiState.showLyricsSheet, uiState.isPlaying, track?.trackId) {
+                karaokePositionMs = viewModel.currentPlayerPositionMs()
+                while (isActive && uiState.isPlaying) {
+                    delay(70L)
+                    karaokePositionMs = viewModel.currentPlayerPositionMs()
+                }
+            }
+            LaunchedEffect(uiState.positionMs) {
+                if (!uiState.isPlaying) {
+                    karaokePositionMs = uiState.positionMs
+                }
+            }
 
             ModalBottomSheet(
                 onDismissRequest = viewModel::closeLyrics,
@@ -501,10 +530,26 @@ fun PlayerScreen(
                         .fillMaxWidth()
                         .padding(bottom = Fr33Spacing.medium)
                 ) {
-                    // 1. Mini Reproductor Superior Fijo (Carátula, Título, Artista, Traducir, Play/Pause, Cerrar)
+                    // 1. Mini Reproductor Superior Fijo (permite jalar hacia abajo para cerrar Karaoke)
+                    val sheetDensity = LocalDensity.current
+                    val swipeDownClosePx = remember(sheetDensity) { with(sheetDensity) { 48.dp.toPx() } }
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .pointerInput(Unit) {
+                                var totalDrag = 0f
+                                detectVerticalDragGestures(
+                                    onDragStart = { totalDrag = 0f },
+                                    onDragEnd = {
+                                        if (totalDrag > swipeDownClosePx) {
+                                            viewModel.closeLyrics()
+                                        }
+                                    },
+                                    onVerticalDrag = { _, dragAmount ->
+                                        totalDrag += dragAmount
+                                    }
+                                )
+                            }
                             .padding(horizontal = Fr33Spacing.medium, vertical = Fr33Spacing.small),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -540,6 +585,39 @@ fun PlayerScreen(
 
                         val isTranslating = translationState is TranslationState.Loading
                         val isTranslated = translationState is TranslationState.Success
+                        val isRomajiLoading = romajiState is RomajiState.Loading
+                        val isRomajiActive = lyricsDisplayMode == LyricsDisplayMode.ROMAJI && romajiState is RomajiState.Success
+
+                        // Botón Romaji
+                        Surface(
+                            onClick = { viewModel.toggleRomajiMode(context) },
+                            enabled = !uiState.isLoadingLyrics && !isRomajiLoading,
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isRomajiActive) ColorPrimary.copy(alpha = 0.22f) else ColorSurfaceVariant.copy(alpha = 0.5f),
+                            border = BorderStroke(
+                                1.dp,
+                                if (isRomajiActive) ColorPrimary else Color.White.copy(alpha = 0.12f)
+                            )
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                if (isRomajiLoading) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(12.dp),
+                                        strokeWidth = 1.5.dp,
+                                        color = ColorPrimary
+                                    )
+                                }
+                                Text(
+                                    text = "Romaji",
+                                    style = Fr33Typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (isRomajiActive) ColorPrimary else ColorTextSecondary
+                                )
+                            }
+                        }
 
                         // Botón de Traducción ("G" / Translate)
                         IconButton(
@@ -560,6 +638,22 @@ fun PlayerScreen(
                                     modifier = Modifier.size(22.dp)
                                 )
                             }
+                        }
+
+                        // Botón Cambiar versión de letra (LRCLIB)
+                        IconButton(
+                            onClick = {
+                                showVersionPickerDialog = true
+                                viewModel.loadLyricsCandidates()
+                            },
+                            enabled = !uiState.isLoadingLyrics && track != null
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.SwapHoriz,
+                                contentDescription = "Cambiar versión de letra",
+                                tint = ColorTextSecondary,
+                                modifier = Modifier.size(22.dp)
+                            )
                         }
 
                         // Botón Play / Pausa
@@ -592,6 +686,74 @@ fun PlayerScreen(
                         thickness = 1.dp
                     )
 
+                    val activeRomajiResult = if (lyricsDisplayMode == LyricsDisplayMode.ROMAJI && romajiState is RomajiState.Success) {
+                        (romajiState as RomajiState.Success).result
+                    } else null
+
+                    if (activeRomajiResult != null) {
+                        val originLabel = when (activeRomajiResult.engine) {
+                            RomajiEngines.ENGINE_LRCLIB_ROMANIZED -> "Romaji • LRCLIB"
+                            RomajiEngines.ENGINE_GENIUS_ROMANIZED -> "Romaji • Genius"
+                            RomajiEngines.ENGINE_YOUTUBE_SUBS -> "Romaji • YouTube"
+                            RomajiEngines.ENGINE_MANUAL -> "Romaji • Manual"
+                            RomajiEngines.ENGINE_GEMINI_ROMAJI -> "Romaji • IA"
+                            RomajiEngines.ENGINE_AUTO_DT_RM -> "Romaji • Auto (puede diferir)"
+                            else -> "Romaji"
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = Fr33Spacing.medium, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = originLabel,
+                                    style = Fr33Typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+                                    color = ColorTextSecondary
+                                )
+                                if (!activeRomajiResult.isSyncedLrc && !uiState.syncedLyrics.isNullOrBlank()) {
+                                    Text(
+                                        text = "Sin sincronía exacta — toca para editar/elegir",
+                                        style = Fr33Typography.labelSmall,
+                                        color = ColorPrimary.copy(alpha = 0.9f),
+                                        modifier = Modifier.clickable {
+                                            showRomajiEditorDialog = true
+                                            viewModel.loadRomajiCandidates()
+                                        }
+                                    )
+                                }
+                            }
+                            Surface(
+                                onClick = {
+                                    showRomajiEditorDialog = true
+                                    viewModel.loadRomajiCandidates()
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                color = ColorSurfaceVariant.copy(alpha = 0.55f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Edit,
+                                        contentDescription = "Buscar / Editar Romaji",
+                                        tint = ColorTextSecondary,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = "Buscar / Editar Romaji",
+                                        style = Fr33Typography.labelSmall,
+                                        color = ColorTextSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     Spacer(modifier = Modifier.height(Fr33Spacing.small))
 
                     if (uiState.isLoadingLyrics) {
@@ -604,70 +766,59 @@ fun PlayerScreen(
                             CircularProgressIndicator(color = ColorPrimary)
                         }
                     } else {
-                        val parsedLines = remember(uiState.syncedLyrics) {
-                            LrcParser.parseLrc(uiState.syncedLyrics)
+                        val effectiveSyncedText = if (activeRomajiResult != null) {
+                            if (activeRomajiResult.isSyncedLrc) activeRomajiResult.displayText else null
+                        } else {
+                            uiState.syncedLyrics
                         }
+                        val effectivePlainText = activeRomajiResult?.displayText ?: uiState.lyrics
+                        val parsedLrc = remember(uiState.track?.trackId, effectiveSyncedText) {
+                            LrcParser.parseWithMetadata(effectiveSyncedText)
+                        }
+                        val parsedLines = parsedLrc.lines
 
                         if (parsedLines.isNotEmpty()) {
                             val offsetSec = uiState.lyricsOffsetMs / 1000.0
                             val offsetText = when {
-                                uiState.lyricsOffsetMs > 0 -> "+${String.format(java.util.Locale.US, "%.1f", offsetSec)}s"
-                                uiState.lyricsOffsetMs < 0 -> "${String.format(java.util.Locale.US, "%.1f", offsetSec)}s"
+                                uiState.lyricsOffsetMs > 0 -> "+${String.format(java.util.Locale.US, "%.2f", offsetSec)}s"
+                                uiState.lyricsOffsetMs < 0 -> "${String.format(java.util.Locale.US, "%.2f", offsetSec)}s"
                                 else -> "0.0s"
                             }
 
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = Fr33Spacing.medium, vertical = 2.dp),
+                                    .padding(horizontal = Fr33Spacing.small, vertical = 2.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center
+                                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)
                             ) {
-                                Surface(
-                                    onClick = { viewModel.adjustLyricsOffset(-500L) },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = ColorSurfaceVariant.copy(alpha = 0.6f),
-                                    contentColor = ColorTextPrimary
-                                ) {
-                                    Text(
-                                        text = "-0.5s",
-                                        style = Fr33Typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                    )
-                                }
-
-                                Spacer(modifier = Modifier.width(Fr33Spacing.medium))
+                                OffsetChipButton("-0.5s") { viewModel.adjustLyricsOffset(-500L) }
+                                OffsetChipButton("-0.25s") { viewModel.adjustLyricsOffset(-250L) }
 
                                 Text(
                                     text = "Sincro: $offsetText",
                                     style = Fr33Typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = if (uiState.lyricsOffsetMs != 0L) ColorPrimary else ColorTextSecondary,
-                                    modifier = Modifier.clickable(enabled = uiState.lyricsOffsetMs != 0L) {
-                                        viewModel.resetLyricsOffset()
-                                    }
+                                    modifier = Modifier
+                                        .clickable(enabled = uiState.lyricsOffsetMs != 0L) {
+                                            viewModel.resetLyricsOffset()
+                                        }
+                                        .padding(horizontal = 4.dp)
                                 )
 
-                                Spacer(modifier = Modifier.width(Fr33Spacing.medium))
-
-                                Surface(
-                                    onClick = { viewModel.adjustLyricsOffset(500L) },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = ColorSurfaceVariant.copy(alpha = 0.6f),
-                                    contentColor = ColorTextPrimary
-                                ) {
-                                    Text(
-                                        text = "+0.5s",
-                                        style = Fr33Typography.labelSmall.copy(fontWeight = FontWeight.Medium),
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                    )
-                                }
+                                OffsetChipButton("+0.25s") { viewModel.adjustLyricsOffset(250L) }
+                                OffsetChipButton("+0.5s") { viewModel.adjustLyricsOffset(500L) }
                             }
 
-                            val effectivePositionMs = uiState.positionMs + uiState.lyricsOffsetMs
-                            val activeIndex = remember(parsedLines, effectivePositionMs) {
-                                parsedLines.indexOfLast { it.timeMs <= effectivePositionMs }
+                            val effectivePositionMs = karaokePositionMs + parsedLrc.offsetMs + uiState.lyricsOffsetMs
+                            val frameState = remember(parsedLines, effectivePositionMs) {
+                                LrcParser.computeKaraokeFrameState(parsedLines, effectivePositionMs)
                             }
-                            val initialIndex = remember {
+                            val activeIndex = frameState.activeIndex
+                            val isIntroCountdown = activeIndex < 0 && frameState.showInstrumentalDots
+                            val isInstrumentalGap = activeIndex >= 0 && frameState.showInstrumentalDots
+
+                            val initialIndex = remember(uiState.track?.trackId, parsedLines) {
                                 parsedLines.indexOfLast { it.timeMs <= effectivePositionMs }.coerceAtLeast(0)
                             }
                             val listState = rememberLazyListState(initialFirstVisibleItemIndex = (initialIndex - 2).coerceAtLeast(0))
@@ -687,63 +838,130 @@ fun PlayerScreen(
                                     .height(440.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                itemsIndexed(parsedLines) { index, line ->
-                                    val isActive = index == activeIndex
-                                    val animatedColor by animateColorAsState(
-                                        targetValue = if (isActive) Color.White else Color.White.copy(alpha = 0.35f),
-                                        label = "lyric_color"
-                                    )
-                                    val textStyle = if (isActive) {
-                                        Fr33Typography.titleLarge.copy(
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 20.sp,
-                                            lineHeight = 28.sp
-                                        )
-                                    } else {
-                                        Fr33Typography.bodyLarge.copy(
-                                            fontWeight = FontWeight.Normal,
-                                            fontSize = 16.sp,
-                                            lineHeight = 24.sp
-                                        )
-                                    }
-
-                                    val translatedLine = if (translationState is TranslationState.Success) {
-                                        (translationState as TranslationState.Success).translatedLines.getOrNull(index)
-                                    } else null
-
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .clickable {
-                                                val targetTime = (line.timeMs - uiState.lyricsOffsetMs).coerceAtLeast(0L)
-                                                viewModel.seekTo(targetTime)
-                                            }
-                                            .padding(horizontal = Fr33Spacing.medium, vertical = if (isActive) 8.dp else 5.dp),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Column(
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            modifier = Modifier.fillMaxWidth()
+                                if (isIntroCountdown) {
+                                    item(key = "intro_countdown") {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(vertical = 12.dp),
+                                            contentAlignment = Alignment.Center
                                         ) {
-                                            Text(
-                                                text = line.text,
-                                                style = textStyle,
-                                                color = animatedColor,
-                                                textAlign = TextAlign.Center,
-                                                modifier = Modifier.fillMaxWidth()
+                                            BouncingInstrumentalDots(
+                                                isPlaying = uiState.isPlaying,
+                                                dotSize = 9.dp
                                             )
-                                            if (!translatedLine.isNullOrBlank()) {
-                                                Spacer(modifier = Modifier.height(2.dp))
-                                                Text(
-                                                    text = "($translatedLine)",
-                                                    style = Fr33Typography.bodySmall.copy(
-                                                        fontSize = if (isActive) 14.sp else 12.sp,
-                                                        fontWeight = if (isActive) FontWeight.Medium else FontWeight.Normal
-                                                    ),
-                                                    color = if (isActive) Color.White.copy(alpha = 0.7f) else Color.White.copy(alpha = 0.25f),
-                                                    textAlign = TextAlign.Center,
-                                                    modifier = Modifier.fillMaxWidth()
+                                        }
+                                    }
+                                }
+
+                                itemsIndexed(parsedLines) { index, line ->
+                                    if (line.isInstrumental) {
+                                        if (index == activeIndex && isInstrumentalGap) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(vertical = 12.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                BouncingInstrumentalDots(
+                                                    isPlaying = uiState.isPlaying,
+                                                    dotSize = 9.dp
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        val isActive = index == activeIndex
+                                        val animatedColor by animateColorAsState(
+                                            targetValue = if (isActive) Color.White else Color.White.copy(alpha = 0.35f),
+                                            label = "lyric_color"
+                                        )
+                                        val textStyle = if (isActive) {
+                                            Fr33Typography.titleLarge.copy(
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 20.sp,
+                                                lineHeight = 28.sp
+                                            )
+                                        } else {
+                                            Fr33Typography.bodyLarge.copy(
+                                                fontWeight = FontWeight.Normal,
+                                                fontSize = 16.sp,
+                                                lineHeight = 24.sp
+                                            )
+                                        }
+
+                                        val translatedLine = if (translationState is TranslationState.Success) {
+                                            (translationState as TranslationState.Success).translatedLines.getOrNull(index)
+                                        } else null
+
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .clickable {
+                                                    val targetTime = (line.timeMs - parsedLrc.offsetMs - uiState.lyricsOffsetMs).coerceAtLeast(0L)
+                                                    viewModel.seekTo(targetTime)
+                                                }
+                                                .padding(horizontal = Fr33Spacing.large, vertical = if (isActive) 8.dp else 5.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Column(
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                if (isActive && line.words.isNotEmpty()) {
+                                                    val wordAnnotated = buildAnnotatedString {
+                                                        for (w in line.words) {
+                                                            val wordColor = if (w.timeMs <= effectivePositionMs) {
+                                                                Color.White
+                                                            } else {
+                                                                Color.White.copy(alpha = 0.42f)
+                                                            }
+                                                            withStyle(SpanStyle(color = wordColor, fontWeight = FontWeight.Bold)) {
+                                                                append(w.text)
+                                                            }
+                                                        }
+                                                    }
+                                                    Text(
+                                                        text = wordAnnotated,
+                                                        style = textStyle,
+                                                        textAlign = TextAlign.Center,
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    )
+                                                } else {
+                                                    Text(
+                                                        text = line.text,
+                                                        style = textStyle,
+                                                        color = animatedColor,
+                                                        textAlign = TextAlign.Center,
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    )
+                                                }
+                                                if (!translatedLine.isNullOrBlank()) {
+                                                    Spacer(modifier = Modifier.height(2.dp))
+                                                    Text(
+                                                        text = "($translatedLine)",
+                                                        style = Fr33Typography.bodySmall.copy(
+                                                            fontSize = if (isActive) 14.sp else 12.sp,
+                                                            fontWeight = if (isActive) FontWeight.Medium else FontWeight.Normal
+                                                        ),
+                                                        color = if (isActive) Color.White.copy(alpha = 0.72f) else Color.White.copy(alpha = 0.25f),
+                                                        textAlign = TextAlign.Center,
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        if (isActive && isInstrumentalGap) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(vertical = 12.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                BouncingInstrumentalDots(
+                                                    isPlaying = uiState.isPlaying,
+                                                    dotSize = 9.dp
                                                 )
                                             }
                                         }
@@ -761,7 +979,7 @@ fun PlayerScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
                                 Text(
-                                    text = uiState.lyrics ?: "Letra no disponible",
+                                    text = effectivePlainText ?: "Letra no disponible",
                                     style = Fr33Typography.bodyLarge,
                                     color = ColorTextPrimary,
                                     textAlign = TextAlign.Center,
@@ -793,6 +1011,259 @@ fun PlayerScreen(
                         }
                     }
                 }
+            }
+
+
+            if (showVersionPickerDialog && track != null) {
+                val trackDurSec = (uiState.durationMs / 1000L).coerceAtLeast(0L)
+                AlertDialog(
+                    onDismissRequest = { showVersionPickerDialog = false },
+                    containerColor = ColorSurface,
+                    title = {
+                        Text(
+                            text = "Cambiar versión de letra",
+                            color = ColorTextPrimary,
+                            style = Fr33Typography.titleMedium
+                        )
+                    },
+                    text = {
+                        if (isLoadingCandidates) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(140.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                CircularProgressIndicator(color = ColorPrimary)
+                            }
+                        } else if (candidates.isEmpty()) {
+                            Text(
+                                text = "No se encontraron otras versiones sincronizadas en LRCLIB.",
+                                color = ColorTextSecondary,
+                                style = Fr33Typography.bodyMedium
+                            )
+                        } else {
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(280.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                items(candidates) { cand ->
+                                    val candDur = cand.durationSec
+                                    val isActiveVersion = !uiState.syncedLyrics.isNullOrBlank() &&
+                                        cand.syncedLyrics?.trim() == uiState.syncedLyrics?.trim()
+                                    val diffText = if (trackDurSec > 0L && candDur != null) {
+                                        val diff = (candDur - trackDurSec).roundToInt()
+                                        when {
+                                            diff == 0 -> "Exacta"
+                                            diff > 0 -> "+${diff}s"
+                                            else -> "${diff}s"
+                                        }
+                                    } else {
+                                        "Sincronizada"
+                                    }
+                                    Surface(
+                                        onClick = {
+                                            viewModel.selectLyricsCandidate(cand)
+                                            showVersionPickerDialog = false
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (isActiveVersion) ColorPrimary.copy(alpha = 0.14f) else ColorSurfaceVariant.copy(alpha = 0.6f),
+                                        border = if (isActiveVersion) BorderStroke(1.2.dp, ColorPrimary) else null,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(modifier = Modifier.padding(12.dp)) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = cand.trackName,
+                                                    style = Fr33Typography.titleSmall,
+                                                    color = ColorTextPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                                if (isActiveVersion) {
+                                                    Text(
+                                                        text = "Activa · $diffText",
+                                                        style = Fr33Typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                        color = ColorPrimary
+                                                    )
+                                                } else {
+                                                    Text(
+                                                        text = diffText,
+                                                        style = Fr33Typography.labelSmall,
+                                                        color = if (diffText == "Exacta") ColorPrimary else ColorTextSecondary
+                                                    )
+                                                }
+                                            }
+                                            Text(
+                                                text = listOfNotNull(cand.artistName.takeIf { it.isNotBlank() }, cand.albumName?.takeIf { it.isNotBlank() }).joinToString(" • "),
+                                                style = Fr33Typography.bodySmall,
+                                                color = ColorTextSecondary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    confirmButton = {},
+                    dismissButton = {
+                        TextButton(onClick = { showVersionPickerDialog = false }) {
+                            Text("Cerrar", color = ColorTextSecondary)
+                        }
+                    }
+                )
+            }
+
+            if (showRomajiEditorDialog) {
+                val initialRomajiText = (romajiState as? RomajiState.Success)?.result?.displayText.orEmpty()
+                var editedRomajiText by remember(initialRomajiText) { mutableStateOf(initialRomajiText) }
+                val hasSyncedOriginal = !uiState.syncedLyrics.isNullOrBlank()
+                var alignWithKaraoke by remember { mutableStateOf(hasSyncedOriginal) }
+                val origVocalCount = remember(uiState.syncedLyrics) {
+                    if (hasSyncedOriginal) {
+                        LrcParser.parseWithMetadata(uiState.syncedLyrics).lines.count { !it.isInstrumental && it.text.isNotBlank() }
+                    } else 0
+                }
+                val currentLineCount = remember(editedRomajiText) {
+                    LrcParser.cleanPlainRomajiLines(editedRomajiText.lines()).size
+                }
+
+                AlertDialog(
+                    onDismissRequest = { showRomajiEditorDialog = false },
+                    containerColor = ColorSurface,
+                    title = {
+                        Text(
+                            text = "Buscar / Editar Romaji",
+                            color = ColorTextPrimary,
+                            style = Fr33Typography.titleMedium
+                        )
+                    },
+                    text = {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            if (isLoadingRomajiCandidates) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = ColorPrimary)
+                                    Text("Buscando versiones romanizadas...", style = Fr33Typography.bodySmall, color = ColorTextSecondary)
+                                }
+                            } else if (romajiCandidates.isNotEmpty()) {
+                                Text("Candidatos encontrados:", style = Fr33Typography.labelMedium, color = ColorTextSecondary)
+                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    romajiCandidates.take(4).forEach { cand ->
+                                        Surface(
+                                            onClick = {
+                                                viewModel.selectRomajiCandidate(cand)
+                                                showRomajiEditorDialog = false
+                                            },
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = ColorSurfaceVariant.copy(alpha = 0.6f),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Column(modifier = Modifier.padding(10.dp)) {
+                                                Text(
+                                                    text = cand.title,
+                                                    style = Fr33Typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = ColorTextPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = "${cand.artistOrSource} • ${if (cand.isSyncedLrc) "Sincronizado" else "Texto plano"}",
+                                                    style = Fr33Typography.labelSmall,
+                                                    color = ColorTextSecondary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Text("Pegar o editar Romaji oficial:", style = Fr33Typography.labelMedium, color = ColorTextSecondary)
+                            OutlinedTextField(
+                                value = editedRomajiText,
+                                onValueChange = { editedRomajiText = it },
+                                placeholder = { Text("Pega aquí la letra en romaji...", color = ColorTextSecondary) },
+                                minLines = 5,
+                                maxLines = 8,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            if (hasSyncedOriginal) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { alignWithKaraoke = !alignWithKaraoke },
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(
+                                        checked = alignWithKaraoke,
+                                        onCheckedChange = { alignWithKaraoke = it }
+                                    )
+                                    Column {
+                                        Text(
+                                            text = "Alinear con los tiempos del Karaoke",
+                                            style = Fr33Typography.bodySmall,
+                                            color = ColorTextPrimary
+                                        )
+                                        Text(
+                                            text = "$currentLineCount / $origVocalCount líneas" +
+                                                if (currentLineCount == origVocalCount && origVocalCount > 0) " (Coincidencia exacta)" else "",
+                                            style = Fr33Typography.labelSmall,
+                                            color = if (currentLineCount == origVocalCount && origVocalCount > 0) ColorPrimary else ColorTextSecondary
+                                        )
+                                    }
+                                }
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.resetManualRomaji(context)
+                                    showRomajiEditorDialog = false
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Volver a buscar automático", color = ColorTextPrimary)
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        Button(
+                            onClick = {
+                                viewModel.saveManualRomaji(editedRomajiText, alignWithKaraoke)
+                                showRomajiEditorDialog = false
+                            },
+                            enabled = editedRomajiText.isNotBlank(),
+                            colors = ButtonDefaults.buttonColors(containerColor = ColorPrimary)
+                        ) {
+                            Text("Guardar", color = Color.White)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showRomajiEditorDialog = false }) {
+                            Text("Cerrar", color = ColorTextSecondary)
+                        }
+                    }
+                )
             }
         }
 
@@ -926,6 +1397,8 @@ fun PlayerScreen(
                     Spacer(modifier = Modifier.height(Fr33Spacing.large))
                 }
             }
+
+
         }
 
         // Diálogo para añadir a playlist desde el reproductor
@@ -1137,6 +1610,8 @@ private fun AddToPlaylistDialog(
                     }
                 }
             }
+
+
         },
         confirmButton = {
             TextButton(
@@ -1198,4 +1673,518 @@ private fun formatDuration(durationMs: Long): String {
     val minutes = totalSeconds / 60
     val seconds = totalSeconds % 60
     return String.format(Locale.US, "%d:%02d", minutes, seconds)
+}
+
+@Composable
+private fun PlayerCoverHeader(
+    trackId: String?,
+    thumbnailUrl: String?,
+    title: String?,
+    coverColors: CoverColors,
+    coverHeight: Dp,
+    isLoadingProvider: () -> Boolean,
+    hasTrack: Boolean,
+    onCollapse: () -> Unit,
+    onShare: () -> Unit,
+    onAddToPlaylist: () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(coverHeight)
+    ) {
+        TrackThumbnail(
+            thumbnailUrl = thumbnailUrl,
+            trackId = trackId,
+            contentDescription = title,
+            size = coverHeight,
+            shapeRadius = 0.dp,
+            isLargePlayer = true,
+            modifier = Modifier.fillMaxSize()
+        )
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(100.dp)
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(
+                            ColorBackground.copy(alpha = 0.55f),
+                            Color.Transparent
+                        )
+                    )
+                )
+        )
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(130.dp)
+                .align(Alignment.BottomCenter)
+                .background(
+                    Brush.verticalGradient(
+                        colorStops = arrayOf(
+                            0.0f to Color.Transparent,
+                            0.55f to coverColors.primary.copy(alpha = 0.65f),
+                            1.0f to coverColors.primary
+                        )
+                    )
+                )
+        )
+
+        if (isLoadingProvider()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(ColorBackground.copy(alpha = 0.35f)),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(
+                    color = ColorPrimary,
+                    modifier = Modifier.size(44.dp),
+                    strokeWidth = 3.dp
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = Fr33Spacing.large, vertical = Fr33Spacing.small),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(38.dp)
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(Color.White.copy(alpha = 0.45f))
+            )
+            Spacer(modifier = Modifier.height(Fr33Spacing.small))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                GlassCircleButton(onClick = onCollapse) {
+                    Icon(
+                        imageVector = Icons.Default.KeyboardArrowDown,
+                        contentDescription = "Minimizar",
+                        tint = ColorTextPrimary,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(Fr33Spacing.small)) {
+                    GlassCircleButton(onClick = onShare, enabled = hasTrack) {
+                        Icon(
+                            imageVector = Icons.Default.Share,
+                            contentDescription = "Compartir canción",
+                            tint = if (hasTrack) ColorTextPrimary else ColorTextTertiary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    GlassCircleButton(onClick = onAddToPlaylist, enabled = hasTrack) {
+                        Icon(
+                            imageVector = Icons.Default.PlaylistAdd,
+                            contentDescription = "Añadir a playlist",
+                            tint = if (hasTrack) ColorTextPrimary else ColorTextTertiary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    }
+                }
+            }
+
+
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PlayerProgressBar(
+    positionMsProvider: () -> Long,
+    durationMs: Long,
+    onSeekTo: (Long) -> Unit
+) {
+    var isDraggingSlider by remember { mutableStateOf(false) }
+    var dragPositionMs by remember { mutableFloatStateOf(0f) }
+
+    val hasValidDuration = durationMs > 0L
+    val totalDuration = if (hasValidDuration) durationMs.toFloat() else 1f
+    val currentPosition = if (isDraggingSlider) {
+        dragPositionMs
+    } else if (hasValidDuration) {
+        positionMsProvider().toFloat().coerceIn(0f, totalDuration)
+    } else {
+        0f
+    }
+    val progressFraction = if (hasValidDuration && totalDuration > 0f) {
+        (currentPosition / totalDuration).coerceIn(0f, 1f)
+    } else 0f
+    val trackHeight by animateDpAsState(
+        targetValue = if (isDraggingSlider) 6.dp else 4.dp,
+        label = "progress_track_height"
+    )
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Slider(
+            value = if (hasValidDuration) currentPosition.coerceIn(0f, totalDuration) else 0f,
+            onValueChange = { newValue ->
+                if (hasValidDuration) {
+                    isDraggingSlider = true
+                    dragPositionMs = newValue
+                }
+            },
+            onValueChangeFinished = {
+                if (hasValidDuration) {
+                    onSeekTo(dragPositionMs.toLong())
+                    isDraggingSlider = false
+                }
+            },
+            enabled = hasValidDuration,
+            valueRange = 0f..totalDuration,
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(28.dp),
+            thumb = {
+                Box(
+                    modifier = Modifier
+                        .size(12.dp)
+                        .shadow(4.dp, CircleShape)
+                        .clip(CircleShape)
+                        .background(ColorTextPrimary)
+                )
+            },
+            track = {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(trackHeight)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.22f))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(progressFraction)
+                            .fillMaxHeight()
+                            .clip(CircleShape)
+                            .background(ColorPrimary)
+                    )
+                }
+            }
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = formatDuration(currentPosition.toLong()),
+                style = Fr33NumericStyle,
+                color = ColorTextSecondary
+            )
+            Text(
+                text = formatDuration(durationMs),
+                style = Fr33NumericStyle,
+                color = ColorTextSecondary
+            )
+        }
+    }
+}
+
+@Composable
+private fun OffsetChipButton(
+    label: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = ColorSurfaceVariant.copy(alpha = 0.7f),
+        contentColor = ColorTextPrimary
+    ) {
+        Text(
+            text = label,
+            style = Fr33Typography.labelSmall.copy(fontWeight = FontWeight.Medium),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+        )
+    }
+}
+
+@Composable
+private fun KaraokePreviewCard(
+    trackId: String?,
+    hasTrack: Boolean,
+    isPlaying: Boolean,
+    parsedLines: List<LyricLine>,
+    lrcOffsetMs: Long,
+    manualOffsetMs: Long,
+    fallbackPositionMs: Long,
+    currentPositionMsProvider: () -> Long,
+    onOpenLyrics: () -> Unit
+) {
+    val density = LocalDensity.current
+    val swipeUpThresholdPx = remember(density) { with(density) { 48.dp.toPx() } }
+    var previewDragOffsetY by remember { mutableFloatStateOf(0f) }
+
+    // Muestreo rápido (~70ms) aislado en la tarjeta de vista previa para no recomponer portada ni fondo
+    var sampledPosMs by remember(trackId) {
+        androidx.compose.runtime.mutableLongStateOf(currentPositionMsProvider())
+    }
+    LaunchedEffect(isPlaying, trackId) {
+        sampledPosMs = currentPositionMsProvider()
+        while (isActive && isPlaying) {
+            delay(70L)
+            sampledPosMs = currentPositionMsProvider()
+        }
+    }
+    LaunchedEffect(fallbackPositionMs) {
+        if (!isPlaying) {
+            sampledPosMs = fallbackPositionMs
+        }
+    }
+
+    Surface(
+        onClick = { if (hasTrack) onOpenLyrics() },
+        enabled = hasTrack,
+        shape = RoundedCornerShape(20.dp),
+        color = ColorGlassSurface,
+        border = BorderStroke(1.dp, ColorGlassBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .offset { IntOffset(0, previewDragOffsetY.roundToInt().coerceIn(-48, 0)) }
+            .pointerInput(trackId) {
+                var totalDrag = 0f
+                detectVerticalDragGestures(
+                    onDragStart = { totalDrag = 0f },
+                    onDragEnd = {
+                        if (hasTrack && totalDrag < -swipeUpThresholdPx) {
+                            onOpenLyrics()
+                        }
+                        previewDragOffsetY = 0f
+                    },
+                    onDragCancel = { previewDragOffsetY = 0f },
+                    onVerticalDrag = { _, dragAmount ->
+                        totalDrag += dragAmount
+                        previewDragOffsetY = (previewDragOffsetY + dragAmount).coerceIn(-64f, 0f)
+                    }
+                )
+            }
+    ) {
+        if (parsedLines.isNotEmpty()) {
+            val effectivePos = sampledPosMs + lrcOffsetMs + manualOffsetMs
+            val frameState = remember(parsedLines, effectivePos) {
+                LrcParser.computeKaraokeFrameState(parsedLines, effectivePos)
+            }
+            val currentLine = if (frameState.activeIndex in parsedLines.indices) {
+                parsedLines[frameState.activeIndex].text
+            } else ""
+            val nextLine1 = if (frameState.nextVocalIndex1 in parsedLines.indices) {
+                parsedLines[frameState.nextVocalIndex1].text
+            } else null
+            val nextLine2 = if (frameState.nextVocalIndex2 in parsedLines.indices) {
+                parsedLines[frameState.nextVocalIndex2].text
+            } else null
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 104.dp)
+                    .clipToBounds()
+                    .padding(horizontal = Fr33Spacing.large, vertical = Fr33Spacing.medium),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                AnimatedContent(
+                    targetState = Triple(frameState.showInstrumentalDots, frameState.activeIndex, currentLine),
+                    transitionSpec = {
+                        if (targetState.first) {
+                            (fadeIn(tween(70)) togetherWith fadeOut(tween(90)))
+                                .using(SizeTransform(clip = false))
+                        } else {
+                            ((fadeIn(tween(180)) + slideInVertically(tween(180)) { it / 3 }) togetherWith
+                                (fadeOut(tween(140)) + slideOutVertically(tween(140)) { -it / 3 }))
+                                .using(SizeTransform(clip = false))
+                        }
+                    },
+                    label = "karaoke_preview_transition"
+                ) { (isDots, _, lineText) ->
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (isDots) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 4.dp),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                BouncingInstrumentalDots(
+                                    isPlaying = isPlaying,
+                                    dotSize = 7.dp,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.Start)
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = lineText,
+                                style = Fr33Typography.titleMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.5.sp,
+                                    lineHeight = 21.sp
+                                ),
+                                color = ColorTextPrimary,
+                                softWrap = true,
+                                maxLines = 3
+                            )
+                        }
+                        if (!nextLine1.isNullOrBlank()) {
+                            Text(
+                                text = nextLine1,
+                                style = Fr33Typography.bodySmall.copy(lineHeight = 17.sp),
+                                color = Color.White.copy(alpha = 0.48f),
+                                softWrap = true,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (!nextLine2.isNullOrBlank()) {
+                            Text(
+                                text = nextLine2,
+                                style = Fr33Typography.bodySmall.copy(lineHeight = 17.sp),
+                                color = Color.White.copy(alpha = 0.28f),
+                                softWrap = true,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = Fr33Spacing.large, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.Article,
+                        contentDescription = null,
+                        tint = ColorTextArtist,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(Fr33Spacing.small))
+                    Text(
+                        text = "Letras & Karaoke",
+                        style = Fr33Typography.labelLarge,
+                        color = ColorTextPrimary
+                    )
+                }
+                Text(
+                    text = "Abrir",
+                    style = Fr33Typography.labelSmall,
+                    color = ColorTextSecondary
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BouncingInstrumentalDots(
+    isPlaying: Boolean,
+    dotSize: Dp,
+    modifier: Modifier = Modifier,
+    horizontalArrangement: Arrangement.Horizontal = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)
+) {
+    val density = LocalDensity.current
+    val bouncePx = remember(density) { with(density) { 6.dp.toPx() } }
+
+    Row(
+        modifier = modifier,
+        horizontalArrangement = horizontalArrangement,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (isPlaying) {
+            val infiniteTransition = rememberInfiniteTransition(label = "bouncing_dots")
+            repeat(3) { idx ->
+                val offsetY by infiniteTransition.animateFloat(
+                    initialValue = 0f,
+                    targetValue = 0f,
+                    animationSpec = infiniteRepeatable(
+                        animation = keyframes {
+                            durationMillis = 960
+                            0f at 0 using FastOutSlowInEasing
+                            -bouncePx at 220 using FastOutSlowInEasing
+                            0f at 440 using FastOutSlowInEasing
+                            0f at 960
+                        },
+                        repeatMode = RepeatMode.Restart,
+                        initialStartOffset = StartOffset(idx * 160)
+                    ),
+                    label = "dot_y_$idx"
+                )
+                val alpha by infiniteTransition.animateFloat(
+                    initialValue = 0.45f,
+                    targetValue = 0.45f,
+                    animationSpec = infiniteRepeatable(
+                        animation = keyframes {
+                            durationMillis = 960
+                            0.45f at 0 using FastOutSlowInEasing
+                            1.0f at 220 using FastOutSlowInEasing
+                            0.45f at 440 using FastOutSlowInEasing
+                            0.45f at 960
+                        },
+                        repeatMode = RepeatMode.Restart,
+                        initialStartOffset = StartOffset(idx * 160)
+                    ),
+                    label = "dot_alpha_$idx"
+                )
+                Box(
+                    modifier = Modifier
+                        .size(dotSize)
+                        .graphicsLayer {
+                            translationY = offsetY
+                            this.alpha = alpha
+                        }
+                        .clip(CircleShape)
+                        .background(Color.White)
+                )
+            }
+        } else {
+            repeat(3) {
+                Box(
+                    modifier = Modifier
+                        .size(dotSize)
+                        .clip(CircleShape)
+                        .background(Color.White.copy(alpha = 0.35f))
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GlassCircleButton(
+    onClick: () -> Unit,
+    enabled: Boolean = true,
+    content: @Composable () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .size(40.dp)
+            .clip(CircleShape)
+            .background(ColorGlassSurface)
+            .border(1.dp, ColorGlassBorder, CircleShape)
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        content()
+    }
 }

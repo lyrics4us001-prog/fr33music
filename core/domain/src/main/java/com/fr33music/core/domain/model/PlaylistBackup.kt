@@ -10,17 +10,21 @@ data class TrackExportDto(
     @SerialName("artist") val artist: String = "",
     @SerialName("thumbnailUrl") val thumbnailUrl: String? = null,
     @SerialName("durationMs") val durationMs: Long = 0L,
-    @SerialName("albumName") val albumName: String? = null
+    @SerialName("albumName") val albumName: String? = null,
+    @SerialName("isSaved") val isSaved: Boolean? = null
 )
 
 @Serializable
 data class PlaylistExportDto(
     @SerialName("id") val id: Long? = null,
     @SerialName("parentPlaylistId") val parentPlaylistId: Long? = null,
+    @SerialName("parentName") val parentName: String? = null,
     @SerialName("name") val name: String = "Playlist Importada",
     @SerialName("thumbnailUrl") val thumbnailUrl: String? = null,
     @SerialName("playlistThumbnailUrl") val playlistThumbnailUrl: String? = null,
-    @SerialName("tracks") val tracks: List<TrackExportDto> = emptyList()
+    @SerialName("tracks") val tracks: List<TrackExportDto> = emptyList(),
+    @SerialName("subPlaylists") val subPlaylists: List<PlaylistExportDto> = emptyList(),
+    @SerialName("children") val children: List<PlaylistExportDto> = emptyList()
 )
 
 @Serializable

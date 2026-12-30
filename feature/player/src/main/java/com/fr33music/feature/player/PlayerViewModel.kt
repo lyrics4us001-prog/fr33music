@@ -12,13 +12,17 @@ import com.fr33music.core.database.download.DownloadRepository
 import com.fr33music.core.database.download.DownloadState
 import com.fr33music.core.database.entity.DownloadStatus
 import com.fr33music.core.database.entity.LyricsOffsetEntity
+import com.fr33music.core.database.lyrics.LyricsCandidateInfo
 import com.fr33music.core.database.lyrics.LyricsRepository
+import com.fr33music.core.database.lyrics.RomajiCandidate
+import com.fr33music.core.database.lyrics.RomajiResolutionResult
 import com.fr33music.core.database.repository.LibraryRepository
 import com.fr33music.core.domain.model.Track
 import com.fr33music.core.lyrics.LrcParser
 import com.fr33music.core.player.PlayerRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -42,6 +46,15 @@ sealed interface TranslationState {
     data class Error(val message: String) : TranslationState
 }
 
+enum class LyricsDisplayMode { ORIGINAL, ROMAJI }
+
+sealed interface RomajiState {
+    object Idle : RomajiState
+    object Loading : RomajiState
+    data class Success(val result: RomajiResolutionResult) : RomajiState
+    data class Error(val message: String) : RomajiState
+}
+
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class PlayerViewModel @Inject constructor(
@@ -59,6 +72,18 @@ class PlayerViewModel @Inject constructor(
     private val isLoadingLyrics = MutableStateFlow(false)
     private val lyricsOffsetMs = MutableStateFlow(0L)
     val translationState = MutableStateFlow<TranslationState>(TranslationState.Idle)
+    val lyricsDisplayMode = MutableStateFlow(LyricsDisplayMode.ORIGINAL)
+    val romajiState = MutableStateFlow<RomajiState>(RomajiState.Idle)
+    val romajiCandidates = MutableStateFlow<List<RomajiCandidate>>(emptyList())
+    val isLoadingRomajiCandidates = MutableStateFlow(false)
+    val lyricsCandidates = MutableStateFlow<List<LyricsCandidateInfo>>(emptyList())
+    val isLoadingCandidates = MutableStateFlow(false)
+    private var lyricsJob: Job? = null
+    private var romajiJob: Job? = null
+
+    fun currentPlayerPositionMs(): Long {
+        return playerRepository.currentPositionMs()
+    }
 
     // ID de la pista actual desacoplado del progreso para evitar re-subscripciones constantes
     private val currentTrackId = playerRepository.playbackState
@@ -182,6 +207,15 @@ class PlayerViewModel @Inject constructor(
     init {
         viewModelScope.launch {
             currentTrackId.collect { trackId ->
+                lyricsJob?.cancel()
+                romajiJob?.cancel()
+                lyricsText.value = null
+                syncedLyricsText.value = null
+                translationState.value = TranslationState.Idle
+                lyricsDisplayMode.value = LyricsDisplayMode.ORIGINAL
+                romajiState.value = RomajiState.Idle
+                romajiCandidates.value = emptyList()
+
                 if (trackId != null) {
                     val savedOffset = try {
                         lyricsOffsetDao.getOffsetForTrack(trackId) ?: 0L
@@ -194,11 +228,9 @@ class PlayerViewModel @Inject constructor(
                     lyricsOffsetMs.value = 0L
                 }
 
-                if (showLyricsSheet.value) {
-                    val track = playerRepository.playbackState.value.currentTrack
-                    if (track != null) {
-                        loadLyrics(track)
-                    }
+                val track = playerRepository.playbackState.value.currentTrack
+                if (track != null && track.trackId == trackId) {
+                    loadLyrics(track)
                 }
             }
         }
@@ -342,20 +374,20 @@ class PlayerViewModel @Inject constructor(
             translationState.value = TranslationState.Loading
 
             val lines = if (!synced.isNullOrBlank()) {
-                LrcParser.parseLrc(synced).map { it.text }
+                LrcParser.parseWithMetadata(synced).lines.map { it.text }
             } else if (!currentLyrics.isNullOrBlank()) {
-                currentLyrics.lines().map { it.trim() }.filter { it.isNotBlank() }
+                currentLyrics.lines().map { it.trim() }
             } else {
                 emptyList()
             }
 
-            if (lines.isEmpty()) {
+            if (lines.none { it.isNotBlank() }) {
                 translationState.value = TranslationState.Idle
                 Toast.makeText(context, "No hay letra disponible para traducir", Toast.LENGTH_SHORT).show()
                 return@launch
             }
 
-            val result = lyricsRepository.translateLines(lines)
+            val result = lyricsRepository.translateLines(trackId = currentTrack.trackId, lines = lines)
             if (result != null && result.isNotEmpty()) {
                 translationState.value = TranslationState.Success(
                     translatedLines = result,
@@ -368,14 +400,147 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    private fun loadLyrics(track: Track) {
+    fun loadLyricsCandidates() {
+        val currentTrack = uiState.value.track ?: return
         viewModelScope.launch {
+            isLoadingCandidates.value = true
+            lyricsCandidates.value = lyricsRepository.searchSyncedCandidates(currentTrack)
+            isLoadingCandidates.value = false
+        }
+    }
+
+    fun selectLyricsCandidate(candidate: LyricsCandidateInfo) {
+        val currentTrack = uiState.value.track ?: return
+        viewModelScope.launch {
+            val result = lyricsRepository.selectLyricsCandidate(currentTrack.trackId, candidate)
+            lyricsText.value = result.plainText
+            syncedLyricsText.value = result.syncedText
+            translationState.value = TranslationState.Idle
+            lyricsDisplayMode.value = LyricsDisplayMode.ORIGINAL
+            romajiState.value = RomajiState.Idle
+            romajiCandidates.value = emptyList()
+        }
+    }
+
+    fun toggleRomajiMode(context: Context) {
+        val currentTrack = uiState.value.track ?: return
+        if (lyricsDisplayMode.value == LyricsDisplayMode.ROMAJI) {
+            lyricsDisplayMode.value = LyricsDisplayMode.ORIGINAL
+            return
+        }
+        val currentRomaji = romajiState.value
+        if (currentRomaji is RomajiState.Success) {
+            lyricsDisplayMode.value = LyricsDisplayMode.ROMAJI
+            return
+        }
+        if (currentRomaji is RomajiState.Loading) return
+
+        romajiJob?.cancel()
+        romajiJob = viewModelScope.launch {
+            romajiState.value = RomajiState.Loading
+            val res = lyricsRepository.resolveBestRomaji(
+                track = currentTrack,
+                originalSyncedText = syncedLyricsText.value,
+                originalPlainText = lyricsText.value,
+                forceRefresh = false
+            )
+            if (playerRepository.playbackState.value.currentTrack?.trackId == currentTrack.trackId) {
+                if (res != null) {
+                    romajiState.value = RomajiState.Success(res)
+                    if (res.candidates.isNotEmpty()) {
+                        romajiCandidates.value = res.candidates
+                    }
+                    lyricsDisplayMode.value = LyricsDisplayMode.ROMAJI
+                } else {
+                    romajiState.value = RomajiState.Error("No se encontró romaji disponible")
+                    Toast.makeText(context, "No se pudo obtener el romaji sin conexión o no está disponible", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    fun loadRomajiCandidates() {
+        val currentTrack = uiState.value.track ?: return
+        viewModelScope.launch {
+            isLoadingRomajiCandidates.value = true
+            val existing = (romajiState.value as? RomajiState.Success)?.result?.candidates.orEmpty()
+            val fetched = lyricsRepository.getRomajiCandidates(
+                track = currentTrack,
+                originalSyncedText = syncedLyricsText.value,
+                originalPlainText = lyricsText.value
+            )
+            romajiCandidates.value = (existing + fetched).distinctBy { "${it.engine}_${it.id}_${it.title}" }
+            isLoadingRomajiCandidates.value = false
+        }
+    }
+
+    fun selectRomajiCandidate(candidate: RomajiCandidate) {
+        val currentTrack = uiState.value.track ?: return
+        viewModelScope.launch {
+            val res = lyricsRepository.selectRomajiCandidate(
+                trackId = currentTrack.trackId,
+                candidate = candidate,
+                originalSyncedText = syncedLyricsText.value
+            )
+            romajiState.value = RomajiState.Success(res)
+            lyricsDisplayMode.value = LyricsDisplayMode.ROMAJI
+        }
+    }
+
+    fun saveManualRomaji(rawText: String, alignWithSyncedOriginal: Boolean) {
+        val currentTrack = uiState.value.track ?: return
+        if (rawText.isBlank()) return
+        viewModelScope.launch {
+            val res = lyricsRepository.saveManualRomaji(
+                trackId = currentTrack.trackId,
+                rawText = rawText,
+                alignWithSyncedOriginal = alignWithSyncedOriginal,
+                originalSyncedText = syncedLyricsText.value
+            )
+            romajiState.value = RomajiState.Success(res)
+            lyricsDisplayMode.value = LyricsDisplayMode.ROMAJI
+        }
+    }
+
+    fun resetManualRomaji(context: Context) {
+        val currentTrack = uiState.value.track ?: return
+        romajiJob?.cancel()
+        romajiJob = viewModelScope.launch {
+            romajiState.value = RomajiState.Loading
+            val res = lyricsRepository.resetManualRomaji(
+                track = currentTrack,
+                originalSyncedText = syncedLyricsText.value,
+                originalPlainText = lyricsText.value
+            )
+            if (res != null) {
+                romajiState.value = RomajiState.Success(res)
+                if (res.candidates.isNotEmpty()) {
+                    romajiCandidates.value = res.candidates
+                }
+                lyricsDisplayMode.value = LyricsDisplayMode.ROMAJI
+            } else {
+                romajiState.value = RomajiState.Error("No se encontró romaji automático")
+                lyricsDisplayMode.value = LyricsDisplayMode.ORIGINAL
+                Toast.makeText(context, "No se encontró romaji automático", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun loadLyrics(track: Track) {
+        lyricsJob?.cancel()
+        lyricsJob = viewModelScope.launch {
             translationState.value = TranslationState.Idle
             isLoadingLyrics.value = true
             val result = lyricsRepository.getLyrics(track)
-            lyricsText.value = result.plainText
-            syncedLyricsText.value = result.syncedText
-            isLoadingLyrics.value = false
+            val cachedRomaji = lyricsRepository.getCachedRomaji(track.trackId)
+            if (playerRepository.playbackState.value.currentTrack?.trackId == track.trackId) {
+                lyricsText.value = result.plainText
+                syncedLyricsText.value = result.syncedText
+                if (cachedRomaji != null) {
+                    romajiState.value = RomajiState.Success(cachedRomaji)
+                }
+                isLoadingLyrics.value = false
+            }
         }
     }
 }

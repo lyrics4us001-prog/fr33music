@@ -34,6 +34,7 @@ dependencies {
     implementation(libs.media3.session)
     implementation(libs.media3.ui)
     implementation(libs.media3.datasource.okhttp)
+    implementation(libs.okhttp)
 
     // Coil para carga de carátulas en segundo plano / notificación
     implementation(libs.coil.compose)

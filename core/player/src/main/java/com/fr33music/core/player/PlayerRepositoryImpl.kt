@@ -17,6 +17,8 @@ import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import com.fr33music.core.data.AudioCacheManager
+import com.fr33music.core.data.CoverManager
+import com.fr33music.core.data.MobileDataWarningManager
 import com.fr33music.core.database.datastore.QueueDataStore
 import com.fr33music.core.domain.model.Track
 import com.fr33music.core.extractor.StreamResolver
@@ -46,7 +48,9 @@ class PlayerRepositoryImpl @Inject constructor(
     private val streamResolver: StreamResolver,
     private val queueDataStore: QueueDataStore,
     private val simpleCache: SimpleCache,
-    private val audioCacheManager: AudioCacheManager
+    private val audioCacheManager: AudioCacheManager,
+    private val coverManager: CoverManager,
+    private val mobileDataWarningManager: MobileDataWarningManager
 ) : PlayerRepository {
 
     override val player: ExoPlayer get() = exoPlayer
@@ -71,10 +75,44 @@ class PlayerRepositoryImpl @Inject constructor(
     private var progressJob: Job? = null
     private val playedTrackIds = mutableSetOf<String>()
     private val shuffleHistory = ArrayDeque<Track>()
+    private var shuffleHistoryCursor: Int = -1
+    private var originalQueue: List<Track> = emptyList()
+    private var activeQueue: List<Track> = emptyList()
+
+    private fun buildShuffledQueue(
+        source: List<Track>,
+        anchorTrack: Track?,
+        avoidFirstTrackId: String? = null
+    ): List<Track> {
+        if (source.isEmpty()) return emptyList()
+        val remaining = if (anchorTrack != null) {
+            source.filter { it.trackId != anchorTrack.trackId }.toMutableList()
+        } else {
+            source.toMutableList()
+        }
+        // Fisher-Yates shuffle
+        val rng = java.util.Random()
+        for (i in remaining.lastIndex downTo 1) {
+            val j = rng.nextInt(i + 1)
+            val tmp = remaining[i]
+            remaining[i] = remaining[j]
+            remaining[j] = tmp
+        }
+        if (anchorTrack != null) {
+            return listOf(anchorTrack) + remaining
+        }
+        if (avoidFirstTrackId != null && remaining.size > 1 && remaining[0].trackId == avoidFirstTrackId) {
+            val tmp = remaining[0]
+            remaining[0] = remaining[1]
+            remaining[1] = tmp
+        }
+        return remaining
+    }
 
     init {
         // 1. Configurar repeatMode por defecto a REPEAT_MODE_ALL para que hasNextMediaItem() siempre sea true
         exoPlayer.repeatMode = Player.REPEAT_MODE_ALL
+        exoPlayer.shuffleModeEnabled = false
 
         // 2. Iniciar servicio para gestión de MediaSession y controles de notificación
         ensureServiceRunning()
@@ -87,6 +125,13 @@ class PlayerRepositoryImpl @Inject constructor(
             val savedState = queueDataStore.getQueueStateSync()
             if (savedState.queue.isNotEmpty()) {
                 val validIndex = savedState.currentIndex.coerceIn(0, savedState.queue.lastIndex)
+                originalQueue = savedState.queue
+                activeQueue = savedState.queue
+                if (savedState.isShuffle) {
+                    shuffleHistory.clear()
+                    shuffleHistory.addLast(savedState.queue[validIndex])
+                    shuffleHistoryCursor = 0
+                }
                 _playbackState.update {
                     it.copy(
                         queue = savedState.queue,
@@ -97,7 +142,7 @@ class PlayerRepositoryImpl @Inject constructor(
                     )
                 }
                 exoPlayer.repeatMode = Player.REPEAT_MODE_ALL
-                exoPlayer.shuffleModeEnabled = savedState.isShuffle
+                exoPlayer.shuffleModeEnabled = false
                 val mediaItems = savedState.queue.map { trackToMediaItem(it) }
                 exoPlayer.setMediaItems(mediaItems, validIndex, savedState.positionMs)
                 exoPlayer.prepare()
@@ -123,9 +168,24 @@ class PlayerRepositoryImpl @Inject constructor(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 when (playbackState) {
                     Player.STATE_BUFFERING -> {
+                        Log.d("Fr33Playback", "Player.STATE_BUFFERING (mediaId=${playerTarget.currentMediaItem?.mediaId})")
                         _playbackState.update { it.copy(isLoading = true) }
                     }
                     Player.STATE_READY -> {
+                        Log.d("Fr33Playback", "Player.STATE_READY (mediaId=${playerTarget.currentMediaItem?.mediaId}, playWhenReady=${playerTarget.playWhenReady})")
+                        val readyTrack = _playbackState.value.currentTrack
+                        if (readyTrack != null) {
+                            audioCacheManager.currentPlayingTrackId = readyTrack.trackId
+                            if (audioCacheManager.findExistingAudioFile(readyTrack.trackId) == null) {
+                                audioCacheManager.cacheAudioAsync(readyTrack)
+                            }
+                            repositoryScope.launch(Dispatchers.IO) {
+                                coverManager.ensureBestThumbnailSaved(
+                                    trackId = readyTrack.trackId,
+                                    knownUrl = readyTrack.thumbnailUrl
+                                )
+                            }
+                        }
                         val dur = try {
                             val d = playerTarget.duration
                             if (d > 0L && d != C.TIME_UNSET) d else 0L
@@ -159,6 +219,8 @@ class PlayerRepositoryImpl @Inject constructor(
             override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
                 if (mediaItem == null) return
                 val mediaId = mediaItem.mediaId
+                audioCacheManager.currentPlayingTrackId = mediaId
+                Log.d("Fr33Playback", "onMediaItemTransition(mediaId=$mediaId, reason=$reason)")
                 val currentQueue = _playbackState.value.queue
                 val foundIndex = if (mediaId.isNotBlank()) {
                     currentQueue.indexOfFirst { it.trackId == mediaId }
@@ -168,6 +230,42 @@ class PlayerRepositoryImpl @Inject constructor(
                 val validIndex = if (foundIndex in currentQueue.indices) foundIndex else playerTarget.currentMediaItemIndex
 
                 if (validIndex in currentQueue.indices) {
+                    val transitionedTrack = currentQueue[validIndex]
+                    if (_playbackState.value.isShuffle && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                        if (validIndex == 0 && activeQueue.size > 1 && shuffleHistory.isNotEmpty() &&
+                            shuffleHistory.lastOrNull()?.trackId != transitionedTrack.trackId
+                        ) {
+                            // Ciclo aleatorio completado de forma automática: rebarajar evitando repetir la última pista
+                            val lastTrackId = shuffleHistory.lastOrNull()?.trackId
+                            val base = originalQueue.ifEmpty { activeQueue }
+                            val reshuffled = buildShuffledQueue(base, anchorTrack = null, avoidFirstTrackId = lastTrackId)
+                            activeQueue = reshuffled
+                            val firstTrack = activeQueue[0]
+                            shuffleHistory.addLast(firstTrack)
+                            shuffleHistoryCursor = shuffleHistory.lastIndex
+                            _playbackState.update { current ->
+                                current.copy(
+                                    queue = activeQueue,
+                                    currentIndex = 0,
+                                    durationMs = firstTrack.durationMs.takeIf { it > 0L } ?: current.durationMs
+                                )
+                            }
+                            playedTrackIds.add(firstTrack.trackId)
+                            val mediaItems = activeQueue.map { trackToMediaItem(it) }
+                            exoPlayer.setMediaItems(mediaItems, 0, 0L)
+                            exoPlayer.prepare()
+                            exoPlayer.play()
+                            repositoryScope.launch(Dispatchers.IO) {
+                                queueDataStore.saveQueue(activeQueue, 0, true)
+                            }
+                            return
+                        }
+                        if (shuffleHistory.getOrNull(shuffleHistoryCursor)?.trackId != transitionedTrack.trackId) {
+                            shuffleHistory.addLast(transitionedTrack)
+                            shuffleHistoryCursor = shuffleHistory.lastIndex
+                        }
+                    }
+
                     _playbackState.update { current ->
                         val track = current.queue.getOrNull(validIndex)
                         current.copy(
@@ -175,7 +273,7 @@ class PlayerRepositoryImpl @Inject constructor(
                             durationMs = track?.durationMs?.takeIf { it > 0L } ?: current.durationMs
                         )
                     }
-                    playedTrackIds.add(currentQueue[validIndex].trackId)
+                    playedTrackIds.add(transitionedTrack.trackId)
                     repositoryScope.launch(Dispatchers.IO) {
                         queueDataStore.saveCurrentIndex(validIndex)
                     }
@@ -195,9 +293,9 @@ class PlayerRepositoryImpl @Inject constructor(
             }
 
             override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
-                _playbackState.update { it.copy(isShuffle = shuffleModeEnabled) }
-                repositoryScope.launch(Dispatchers.IO) {
-                    queueDataStore.saveShuffle(shuffleModeEnabled)
+                // La cola aleatoria se gestiona internamente con activeQueue + shuffleHistory
+                if (shuffleModeEnabled) {
+                    exoPlayer.shuffleModeEnabled = false
                 }
             }
 
@@ -208,7 +306,7 @@ class PlayerRepositoryImpl @Inject constructor(
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                Log.e("PlayerRepo", "Error de reproducción: ${error.message} (código: ${error.errorCode})", error)
+                Log.e("Fr33Playback", "onPlayerError: ${error.message} (código=${error.errorCode})", error)
                 val errorMessage = if (error.message?.contains("age-restricted", ignoreCase = true) == true ||
                     error.message?.contains("sign in to confirm your age", ignoreCase = true) == true
                 ) {
@@ -256,45 +354,79 @@ class PlayerRepositoryImpl @Inject constructor(
     }
 
     override suspend fun play(track: Track) {
-        val currentQueue = _playbackState.value.queue
-        val existingIndex = currentQueue.indexOfFirst { it.trackId == track.trackId }
-
-        val newQueue: List<Track>
-        val targetIndex: Int
-        if (existingIndex >= 0) {
-            newQueue = currentQueue
-            targetIndex = existingIndex
-        } else {
-            newQueue = currentQueue + track
-            targetIndex = newQueue.lastIndex
+        if (mobileDataWarningManager.pendingPrompt.value?.trackId == track.trackId) return
+        if (mobileDataWarningManager.shouldWarnForTrack(track.trackId)) {
+            mobileDataWarningManager.requestConfirmation(
+                trackId = track.trackId,
+                trackTitle = track.title,
+                isDownload = false,
+                onContinue = { repositoryScope.launch { playInternal(track) } },
+                onCancel = { _playbackState.update { it.copy(isLoading = false, isPlaying = false) } }
+            )
+            return
         }
+        playInternal(track)
+    }
+
+    private suspend fun playInternal(track: Track) {
+        val baseQueue = originalQueue.ifEmpty { _playbackState.value.queue }
+        val existingInOriginal = baseQueue.indexOfFirst { it.trackId == track.trackId }
+        val updatedOriginal = if (existingInOriginal >= 0) baseQueue else baseQueue + track
+        originalQueue = updatedOriginal
+
+        val isShuffle = _playbackState.value.isShuffle
+        val newActive: List<Track>
+        val targetIndex: Int
+
+        if (isShuffle) {
+            newActive = buildShuffledQueue(updatedOriginal, anchorTrack = track)
+            targetIndex = 0
+            shuffleHistory.clear()
+            shuffleHistory.addLast(track)
+            shuffleHistoryCursor = 0
+        } else {
+            newActive = updatedOriginal
+            targetIndex = newActive.indexOfFirst { it.trackId == track.trackId }.coerceAtLeast(0)
+            shuffleHistory.clear()
+            shuffleHistoryCursor = -1
+        }
+
+        val queueChanged = activeQueue != newActive
+        activeQueue = newActive
 
         _playbackState.update {
             it.copy(
-                queue = newQueue,
+                queue = newActive,
                 currentIndex = targetIndex,
                 isPlaying = true,
                 isLoading = true,
                 error = null
             )
         }
-        playedTrackIds.add(track.trackId)
-        shuffleHistory.clear()
+        audioCacheManager.currentPlayingTrackId = track.trackId
 
         repositoryScope.launch(Dispatchers.IO) {
-            queueDataStore.saveQueue(newQueue, targetIndex, _playbackState.value.isShuffle)
+            queueDataStore.saveQueue(newActive, targetIndex, isShuffle)
         }
 
         ensureServiceRunning()
 
         withContext(Dispatchers.Main) {
             exoPlayer.repeatMode = Player.REPEAT_MODE_ALL
-            exoPlayer.shuffleModeEnabled = _playbackState.value.isShuffle
-            if (existingIndex >= 0 && exoPlayer.mediaItemCount == newQueue.size) {
+            exoPlayer.shuffleModeEnabled = false
+            val alreadyLoadedSameTrack = exoPlayer.currentMediaItem?.mediaId == track.trackId &&
+                exoPlayer.playbackState != Player.STATE_IDLE &&
+                exoPlayer.mediaItemCount > 0
+            if (alreadyLoadedSameTrack) {
+                Log.d("Fr33Playback", "playInternal: pista ${track.trackId} ya cargada en ExoPlayer; evitando recargar/prepare()")
+                if (!exoPlayer.isPlaying) {
+                    exoPlayer.play()
+                }
+            } else if (!queueChanged && exoPlayer.mediaItemCount == newActive.size) {
                 exoPlayer.seekTo(targetIndex, 0L)
                 exoPlayer.play()
             } else {
-                val mediaItems = newQueue.map { trackToMediaItem(it) }
+                val mediaItems = newActive.map { trackToMediaItem(it) }
                 exoPlayer.setMediaItems(mediaItems, targetIndex, 0L)
                 exoPlayer.prepare()
                 exoPlayer.play()
@@ -304,11 +436,49 @@ class PlayerRepositoryImpl @Inject constructor(
 
     override suspend fun setQueue(list: List<Track>, startIndex: Int) {
         if (list.isEmpty()) return
-        val validIndex = startIndex.coerceIn(0, list.lastIndex)
+        val validOriginalIndex = startIndex.coerceIn(0, list.lastIndex)
+        val chosenTrack = list[validOriginalIndex]
+        if (mobileDataWarningManager.shouldWarnForTrack(chosenTrack.trackId)) {
+            mobileDataWarningManager.requestConfirmation(
+                trackId = chosenTrack.trackId,
+                trackTitle = chosenTrack.title,
+                isDownload = false,
+                onContinue = { repositoryScope.launch { setQueueInternal(list, startIndex) } },
+                onCancel = { _playbackState.update { it.copy(isLoading = false, isPlaying = false) } }
+            )
+            return
+        }
+        setQueueInternal(list, startIndex)
+    }
+
+    private suspend fun setQueueInternal(list: List<Track>, startIndex: Int) {
+        if (list.isEmpty()) return
+        val validOriginalIndex = startIndex.coerceIn(0, list.lastIndex)
+        originalQueue = list
+        val chosenTrack = list[validOriginalIndex]
+        val isShuffle = _playbackState.value.isShuffle
+
+        val targetQueue: List<Track>
+        val targetIndex: Int
+        if (isShuffle) {
+            targetQueue = buildShuffledQueue(list, anchorTrack = chosenTrack)
+            targetIndex = 0
+            shuffleHistory.clear()
+            shuffleHistory.addLast(chosenTrack)
+            shuffleHistoryCursor = 0
+        } else {
+            targetQueue = list
+            targetIndex = validOriginalIndex
+            shuffleHistory.clear()
+            shuffleHistoryCursor = -1
+        }
+
+        activeQueue = targetQueue
+
         _playbackState.update {
             it.copy(
-                queue = list,
-                currentIndex = validIndex,
+                queue = targetQueue,
+                currentIndex = targetIndex,
                 isPlaying = true,
                 isLoading = true,
                 error = null
@@ -316,17 +486,17 @@ class PlayerRepositoryImpl @Inject constructor(
         }
 
         repositoryScope.launch(Dispatchers.IO) {
-            queueDataStore.saveQueue(list, validIndex, _playbackState.value.isShuffle)
+            queueDataStore.saveQueue(targetQueue, targetIndex, isShuffle)
         }
 
         ensureServiceRunning()
 
-        val mediaItems = list.map { trackToMediaItem(it) }
+        val mediaItems = targetQueue.map { trackToMediaItem(it) }
 
         withContext(Dispatchers.Main) {
             exoPlayer.repeatMode = Player.REPEAT_MODE_ALL
-            exoPlayer.shuffleModeEnabled = _playbackState.value.isShuffle
-            exoPlayer.setMediaItems(mediaItems, validIndex, 0L)
+            exoPlayer.shuffleModeEnabled = false
+            exoPlayer.setMediaItems(mediaItems, targetIndex, 0L)
             exoPlayer.prepare()
             exoPlayer.play()
         }
@@ -337,13 +507,35 @@ class PlayerRepositoryImpl @Inject constructor(
         if (exoPlayer.isPlaying || exoPlayer.playWhenReady) {
             exoPlayer.pause()
         } else {
+            val currentTrack = _playbackState.value.currentTrack
+            if (currentTrack != null && (exoPlayer.playbackState == Player.STATE_IDLE || exoPlayer.mediaItemCount == 0)) {
+                repositoryScope.launch {
+                    if (mobileDataWarningManager.shouldWarnForTrack(currentTrack.trackId)) {
+                        mobileDataWarningManager.requestConfirmation(
+                            trackId = currentTrack.trackId,
+                            trackTitle = currentTrack.title,
+                            isDownload = false,
+                            onContinue = { repositoryScope.launch { resumeIdleQueue() } }
+                        )
+                    } else {
+                        resumeIdleQueue()
+                    }
+                }
+            } else {
+                exoPlayer.play()
+            }
+        }
+    }
+
+    private suspend fun resumeIdleQueue() {
+        withContext(Dispatchers.Main) {
             if (exoPlayer.playbackState == Player.STATE_IDLE || exoPlayer.mediaItemCount == 0) {
                 val queue = _playbackState.value.queue
                 if (queue.isNotEmpty()) {
                     val index = _playbackState.value.currentIndex.coerceIn(0, queue.lastIndex)
                     val mediaItems = queue.map { trackToMediaItem(it) }
                     exoPlayer.repeatMode = Player.REPEAT_MODE_ALL
-                    exoPlayer.shuffleModeEnabled = _playbackState.value.isShuffle
+                    exoPlayer.shuffleModeEnabled = false
                     exoPlayer.setMediaItems(mediaItems, index, _playbackState.value.positionMs)
                     exoPlayer.prepare()
                     exoPlayer.play()
@@ -355,11 +547,66 @@ class PlayerRepositoryImpl @Inject constructor(
     }
 
     override fun toggleShuffle() {
-        val newShuffle = !_playbackState.value.isShuffle
-        _playbackState.update { it.copy(isShuffle = newShuffle) }
-        exoPlayer.shuffleModeEnabled = newShuffle
-        repositoryScope.launch {
-            queueDataStore.saveShuffle(newShuffle)
+        val state = _playbackState.value
+        val newShuffle = !state.isShuffle
+        val currentTrack = state.currentTrack
+        val baseQueue = originalQueue.ifEmpty { state.queue }
+        if (baseQueue.isEmpty()) {
+            _playbackState.update { it.copy(isShuffle = newShuffle) }
+            repositoryScope.launch(Dispatchers.IO) {
+                queueDataStore.saveShuffle(newShuffle)
+            }
+            return
+        }
+        originalQueue = baseQueue
+
+        val newQueue: List<Track>
+        val newIndex: Int
+        if (newShuffle) {
+            newQueue = buildShuffledQueue(baseQueue, anchorTrack = currentTrack)
+            newIndex = 0
+            shuffleHistory.clear()
+            if (currentTrack != null) {
+                shuffleHistory.addLast(currentTrack)
+                shuffleHistoryCursor = 0
+            } else {
+                shuffleHistoryCursor = -1
+            }
+        } else {
+            newQueue = baseQueue
+            newIndex = if (currentTrack != null) {
+                newQueue.indexOfFirst { it.trackId == currentTrack.trackId }.coerceAtLeast(0)
+            } else {
+                0
+            }
+            shuffleHistory.clear()
+            shuffleHistoryCursor = -1
+        }
+
+        activeQueue = newQueue
+
+        val currentPos = try { exoPlayer.currentPosition.coerceAtLeast(0L) } catch (_: Exception) { state.positionMs }
+        val wasPlaying = try { exoPlayer.isPlaying || exoPlayer.playWhenReady } catch (_: Exception) { state.isPlaying }
+
+        _playbackState.update {
+            it.copy(
+                isShuffle = newShuffle,
+                queue = newQueue,
+                currentIndex = newIndex
+            )
+        }
+
+        exoPlayer.repeatMode = Player.REPEAT_MODE_ALL
+        exoPlayer.shuffleModeEnabled = false
+        val mediaItems = newQueue.map { trackToMediaItem(it) }
+        exoPlayer.setMediaItems(mediaItems, newIndex, currentPos)
+        exoPlayer.prepare()
+        if (wasPlaying) {
+            exoPlayer.play()
+        }
+
+        repositoryScope.launch(Dispatchers.IO) {
+            queueDataStore.saveQueue(newQueue, newIndex, newShuffle)
         }
     }
 
@@ -367,12 +614,99 @@ class PlayerRepositoryImpl @Inject constructor(
         val state = _playbackState.value
         if (state.queue.isEmpty()) return
 
+        val candidateNextTrack = if (state.isShuffle) {
+            if (shuffleHistoryCursor in 0 until shuffleHistory.lastIndex) {
+                shuffleHistory[shuffleHistoryCursor + 1]
+            } else if (state.currentIndex + 1 in activeQueue.indices) {
+                activeQueue[state.currentIndex + 1]
+            } else {
+                null
+            }
+        } else {
+            val nextIdx = (state.currentIndex + 1) % state.queue.size
+            state.queue.getOrNull(nextIdx)
+        }
+        if (candidateNextTrack != null && mobileDataWarningManager.shouldWarnForTrack(candidateNextTrack.trackId)) {
+            withContext(Dispatchers.Main) { exoPlayer.pause() }
+            mobileDataWarningManager.requestConfirmation(
+                trackId = candidateNextTrack.trackId,
+                trackTitle = candidateNextTrack.title,
+                isDownload = false,
+                onContinue = { repositoryScope.launch { nextInternal() } }
+            )
+            return
+        }
+        nextInternal()
+    }
+
+    private suspend fun nextInternal() {
+        val state = _playbackState.value
+        if (state.queue.isEmpty()) return
+
         withContext(Dispatchers.Main) {
+            if (state.isShuffle) {
+                // 1. Si el usuario había retrocedido en el historial, avanzar por el historial
+                if (shuffleHistoryCursor in 0 until shuffleHistory.lastIndex) {
+                    shuffleHistoryCursor++
+                    val nextFromHistory = shuffleHistory[shuffleHistoryCursor]
+                    val idxInActive = activeQueue.indexOfFirst { it.trackId == nextFromHistory.trackId }
+                    if (idxInActive >= 0 && exoPlayer.mediaItemCount == activeQueue.size) {
+                        exoPlayer.seekTo(idxInActive, 0L)
+                        exoPlayer.play()
+                    } else {
+                        val base = originalQueue.ifEmpty { activeQueue }
+                        activeQueue = buildShuffledQueue(base, anchorTrack = nextFromHistory)
+                        val mediaItems = activeQueue.map { trackToMediaItem(it) }
+                        _playbackState.update { it.copy(queue = activeQueue, currentIndex = 0) }
+                        exoPlayer.setMediaItems(mediaItems, 0, 0L)
+                        exoPlayer.prepare()
+                        exoPlayer.play()
+                    }
+                    return@withContext
+                }
+
+                // 2. Continuar con la siguiente canción en la cola barajada sin repetir
+                val currentIdx = state.currentIndex
+                if (currentIdx + 1 in activeQueue.indices && exoPlayer.mediaItemCount == activeQueue.size) {
+                    val nextIdx = currentIdx + 1
+                    val nextTrack = activeQueue[nextIdx]
+                    shuffleHistory.addLast(nextTrack)
+                    shuffleHistoryCursor = shuffleHistory.lastIndex
+                    exoPlayer.seekTo(nextIdx, 0L)
+                    exoPlayer.play()
+                } else {
+                    // 3. Ciclo completado: rebarajar evitando repetir inmediatamente la última pista
+                    val lastTrackId = state.currentTrack?.trackId
+                    val base = originalQueue.ifEmpty { activeQueue }
+                    val reshuffled = buildShuffledQueue(base, anchorTrack = null, avoidFirstTrackId = lastTrackId)
+                    activeQueue = reshuffled
+                    val firstNew = activeQueue[0]
+                    shuffleHistory.addLast(firstNew)
+                    shuffleHistoryCursor = shuffleHistory.lastIndex
+
+                    _playbackState.update {
+                        it.copy(
+                            queue = activeQueue,
+                            currentIndex = 0,
+                            isLoading = true
+                        )
+                    }
+                    repositoryScope.launch(Dispatchers.IO) {
+                        queueDataStore.saveQueue(activeQueue, 0, true)
+                    }
+                    val mediaItems = activeQueue.map { trackToMediaItem(it) }
+                    exoPlayer.setMediaItems(mediaItems, 0, 0L)
+                    exoPlayer.prepare()
+                    exoPlayer.play()
+                }
+                return@withContext
+            }
+
             if (exoPlayer.mediaItemCount != state.queue.size) {
                 val mediaItems = state.queue.map { trackToMediaItem(it) }
                 val nextIdx = (state.currentIndex + 1) % state.queue.size
                 exoPlayer.repeatMode = Player.REPEAT_MODE_ALL
-                exoPlayer.shuffleModeEnabled = state.isShuffle
+                exoPlayer.shuffleModeEnabled = false
                 exoPlayer.setMediaItems(mediaItems, nextIdx, 0L)
                 exoPlayer.prepare()
                 exoPlayer.play()
@@ -387,6 +721,34 @@ class PlayerRepositoryImpl @Inject constructor(
         val state = _playbackState.value
         if (state.queue.isEmpty()) return
 
+        val currentPos = withContext(Dispatchers.Main) {
+            try { exoPlayer.currentPosition } catch (e: Exception) { 0L }
+        }
+        if (currentPos <= 3000L) {
+            val candidatePrevTrack = if (state.isShuffle) {
+                if (shuffleHistoryCursor > 0) shuffleHistory[shuffleHistoryCursor - 1] else null
+            } else {
+                val prevIdx = if (state.currentIndex > 0) state.currentIndex - 1 else state.queue.lastIndex
+                state.queue.getOrNull(prevIdx)
+            }
+            if (candidatePrevTrack != null && mobileDataWarningManager.shouldWarnForTrack(candidatePrevTrack.trackId)) {
+                withContext(Dispatchers.Main) { exoPlayer.pause() }
+                mobileDataWarningManager.requestConfirmation(
+                    trackId = candidatePrevTrack.trackId,
+                    trackTitle = candidatePrevTrack.title,
+                    isDownload = false,
+                    onContinue = { repositoryScope.launch { previousInternal() } }
+                )
+                return
+            }
+        }
+        previousInternal()
+    }
+
+    private suspend fun previousInternal() {
+        val state = _playbackState.value
+        if (state.queue.isEmpty()) return
+
         withContext(Dispatchers.Main) {
             val currentPos = try { exoPlayer.currentPosition } catch (e: Exception) { 0L }
             if (currentPos > 3000L) {
@@ -395,11 +757,35 @@ class PlayerRepositoryImpl @Inject constructor(
                 return@withContext
             }
 
+            if (state.isShuffle) {
+                if (shuffleHistoryCursor > 0) {
+                    shuffleHistoryCursor--
+                    val prevTrack = shuffleHistory[shuffleHistoryCursor]
+                    val idxInActive = activeQueue.indexOfFirst { it.trackId == prevTrack.trackId }
+                    if (idxInActive >= 0 && exoPlayer.mediaItemCount == activeQueue.size) {
+                        exoPlayer.seekTo(idxInActive, 0L)
+                        exoPlayer.play()
+                    } else {
+                        val base = originalQueue.ifEmpty { activeQueue }
+                        activeQueue = buildShuffledQueue(base, anchorTrack = prevTrack)
+                        val mediaItems = activeQueue.map { trackToMediaItem(it) }
+                        _playbackState.update { it.copy(queue = activeQueue, currentIndex = 0) }
+                        exoPlayer.setMediaItems(mediaItems, 0, 0L)
+                        exoPlayer.prepare()
+                        exoPlayer.play()
+                    }
+                } else {
+                    exoPlayer.seekTo(0L)
+                    exoPlayer.play()
+                }
+                return@withContext
+            }
+
             if (exoPlayer.mediaItemCount != state.queue.size) {
                 val mediaItems = state.queue.map { trackToMediaItem(it) }
                 val prevIdx = if (state.currentIndex > 0) state.currentIndex - 1 else state.queue.lastIndex
                 exoPlayer.repeatMode = Player.REPEAT_MODE_ALL
-                exoPlayer.shuffleModeEnabled = state.isShuffle
+                exoPlayer.shuffleModeEnabled = false
                 exoPlayer.setMediaItems(mediaItems, prevIdx, 0L)
                 exoPlayer.prepare()
                 exoPlayer.play()
@@ -433,6 +819,14 @@ class PlayerRepositoryImpl @Inject constructor(
             }
         } catch (e: Exception) {
             Log.w("PlayerRepo", "Error en seekTo($positionMs): ${e.message}", e)
+        }
+    }
+
+    override fun currentPositionMs(): Long {
+        return try {
+            exoPlayer.currentPosition.coerceAtLeast(0L)
+        } catch (_: Exception) {
+            _playbackState.value.positionMs
         }
     }
 

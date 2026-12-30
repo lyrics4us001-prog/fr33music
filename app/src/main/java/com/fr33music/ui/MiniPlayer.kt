@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,17 +29,18 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.fr33music.core.designsystem.component.TrackThumbnail
+import com.fr33music.core.designsystem.theme.ColorGlassBorder
 import com.fr33music.core.designsystem.theme.ColorPrimary
-import com.fr33music.core.designsystem.theme.ColorSurface
-import com.fr33music.core.designsystem.theme.ColorSurfaceVariant
+import com.fr33music.core.designsystem.theme.ColorTextArtist
 import com.fr33music.core.designsystem.theme.ColorTextPrimary
-import com.fr33music.core.designsystem.theme.ColorTextSecondary
 import com.fr33music.core.designsystem.theme.Fr33Radius
 import com.fr33music.core.designsystem.theme.Fr33Spacing
 import com.fr33music.core.designsystem.theme.Fr33Typography
+import com.fr33music.core.designsystem.theme.rememberCoverColors
 import com.fr33music.core.player.PlaybackState
 
 @Composable
@@ -58,13 +60,20 @@ fun MiniPlayer(
         modifier = modifier
     ) {
         if (track != null) {
+            val coverColors = rememberCoverColors(
+                trackId = track.trackId,
+                thumbnailUrl = track.thumbnailUrl
+            )
+            val cardShape = RoundedCornerShape(Fr33Radius.large)
+
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = Fr33Spacing.medium, vertical = Fr33Spacing.extraSmall)
-                    .shadow(elevation = 8.dp, shape = RoundedCornerShape(Fr33Radius.medium))
-                    .clip(RoundedCornerShape(Fr33Radius.medium))
-                    .background(ColorSurface)
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .shadow(elevation = 10.dp, shape = cardShape)
+                    .clip(cardShape)
+                    .background(coverColors.tint)
+                    .border(1.dp, ColorGlassBorder, cardShape)
                     .clickable(onClick = onClick)
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
@@ -78,8 +87,8 @@ fun MiniPlayer(
                             thumbnailUrl = track.thumbnailUrl,
                             trackId = track.trackId,
                             contentDescription = track.title,
-                            size = 48.dp,
-                            shapeRadius = Fr33Radius.small
+                            size = 46.dp,
+                            shapeRadius = 10.dp
                         )
 
                         Spacer(modifier = Modifier.width(Fr33Spacing.medium))
@@ -95,8 +104,8 @@ fun MiniPlayer(
 
                             Text(
                                 text = track.artistName,
-                                style = Fr33Typography.bodyMedium,
-                                color = ColorTextSecondary,
+                                style = Fr33Typography.bodySmall,
+                                color = ColorTextArtist,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -109,7 +118,7 @@ fun MiniPlayer(
                                 color = ColorPrimary,
                                 modifier = Modifier
                                     .padding(8.dp)
-                                    .size(32.dp),
+                                    .size(28.dp),
                                 strokeWidth = 2.5.dp
                             )
                         } else {
@@ -118,15 +127,15 @@ fun MiniPlayer(
                                     imageVector = if (playbackState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                                     contentDescription = if (playbackState.isPlaying) "Pausar" else "Reproducir",
                                     tint = ColorTextPrimary,
-                                    modifier = Modifier.size(32.dp)
+                                    modifier = Modifier.size(30.dp)
                                 )
                             }
                         }
                     }
 
-                    // Progress bar line at the bottom
-                    val progress = if (track.durationMs > 0) {
-                        (playbackState.positionMs.toFloat() / track.durationMs.toFloat()).coerceIn(0f, 1f)
+                    val totalDurationMs = if (playbackState.durationMs > 0L) playbackState.durationMs else track.durationMs
+                    val progress = if (totalDurationMs > 0L) {
+                        (playbackState.positionMs.toFloat() / totalDurationMs.toFloat()).coerceIn(0f, 1f)
                     } else {
                         0f
                     }
@@ -137,7 +146,7 @@ fun MiniPlayer(
                             .fillMaxWidth()
                             .height(2.5.dp),
                         color = ColorPrimary,
-                        trackColor = ColorSurfaceVariant
+                        trackColor = Color.White.copy(alpha = 0.12f)
                     )
                 }
             }

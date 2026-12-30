@@ -14,15 +14,13 @@ class NewPipeDownloader(
     val okHttpClient: OkHttpClient = defaultClient()
 ) : Downloader() {
 
-    private val cookieStore = ConcurrentHashMap<String, String>()
-
     fun setCookie(key: String, value: String) {
-        cookieStore[key] = value
+        sharedCookieStore[key] = value
     }
 
-    fun getCookie(key: String): String? = cookieStore[key]
+    fun getCookie(key: String): String? = sharedCookieStore[key]
 
-    fun getAllCookies(): Map<String, String> = cookieStore
+    fun getAllCookies(): Map<String, String> = sharedCookieStore
 
     override fun execute(request: Request): Response {
         val url = request.url()
@@ -42,58 +40,62 @@ class NewPipeDownloader(
             .url(url)
             .method(method, body)
 
+        var hasUserAgent = false
+        var hasCookie = false
         for ((name, values) in headers) {
+            if (name.equals("User-Agent", ignoreCase = true)) hasUserAgent = true
+            if (name.equals("Cookie", ignoreCase = true)) hasCookie = true
             for (value in values) {
                 requestBuilder.addHeader(name, value)
             }
         }
 
-        if (!requestBuilder.build().headers.names().contains("User-Agent")) {
+        if (!hasUserAgent) {
             requestBuilder.addHeader("User-Agent", USER_AGENT)
         }
 
-        if (cookieStore.isNotEmpty() && !requestBuilder.build().headers.names().contains("Cookie")) {
-            val cookieHeader = cookieStore.entries.joinToString("; ") { "${it.key}=${it.value}" }
+        if (sharedCookieStore.isNotEmpty() && !hasCookie) {
+            val cookieHeader = sharedCookieStore.entries.joinToString("; ") { "${it.key}=${it.value}" }
             requestBuilder.addHeader("Cookie", cookieHeader)
         }
 
-        val call = okHttpClient.newCall(requestBuilder.build())
-        val okResponse = call.execute()
+        return okHttpClient.newCall(requestBuilder.build()).execute().use { okResponse ->
+            val responseBodyBytes = okResponse.body?.bytes() ?: ByteArray(0)
+            val responseBodyString = responseBodyBytes.decodeToString()
+            val responseHeaders = okResponse.headers.toMultimap()
 
-        val responseBodyBytes = okResponse.body?.bytes() ?: ByteArray(0)
-        val responseBodyString = responseBodyBytes.decodeToString()
-        val responseHeaders = okResponse.headers.toMultimap()
-
-        // Capture any set-cookie headers safely
-        val setCookieHeaders = okResponse.headers("Set-Cookie")
-        for (cookie in setCookieHeaders) {
-            try {
-                val firstPart = cookie.split(";").firstOrNull() ?: continue
-                val eqIdx = firstPart.indexOf('=')
-                if (eqIdx > 0) {
-                    val name = firstPart.substring(0, eqIdx).trim()
-                    val value = firstPart.substring(eqIdx + 1).trim()
-                    if (name.isNotEmpty()) {
-                        setCookie(name, value)
+            // Capture any set-cookie headers safely
+            val setCookieHeaders = okResponse.headers("Set-Cookie")
+            for (cookie in setCookieHeaders) {
+                try {
+                    val firstPart = cookie.split(";").firstOrNull() ?: continue
+                    val eqIdx = firstPart.indexOf('=')
+                    if (eqIdx > 0) {
+                        val name = firstPart.substring(0, eqIdx).trim()
+                        val value = firstPart.substring(eqIdx + 1).trim()
+                        if (name.isNotEmpty()) {
+                            setCookie(name, value)
+                        }
                     }
+                } catch (_: Exception) {
+                    // Ignorar cookies malformadas
                 }
-            } catch (_: Exception) {
-                // Ignorar cookies malformadas
             }
-        }
 
-        return Response(
-            okResponse.code,
-            okResponse.message,
-            responseHeaders,
-            responseBodyString,
-            okResponse.request.url.toString()
-        )
+            Response(
+                okResponse.code,
+                okResponse.message,
+                responseHeaders,
+                responseBodyString,
+                okResponse.request.url.toString()
+            )
+        }
     }
 
     companion object {
         const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
         const val REFERER_YOUTUBE = "https://www.youtube.com/"
+        private val sharedCookieStore = ConcurrentHashMap<String, String>()
 
         fun defaultClient(): OkHttpClient {
             return OkHttpClient.Builder()

@@ -17,6 +17,7 @@ interface PlayerRepository {
     suspend fun next()
     suspend fun previous()
     fun seekTo(positionMs: Long)
+    fun currentPositionMs(): Long
 }
 
 fun MediaSession.setQueue(tracks: List<Track>) {

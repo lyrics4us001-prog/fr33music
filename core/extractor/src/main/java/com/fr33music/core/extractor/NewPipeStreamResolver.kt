@@ -7,6 +7,8 @@ import com.fr33music.core.domain.model.AudioFormat
 import com.fr33music.core.domain.model.AudioStream
 import com.fr33music.core.domain.model.ExtractorError
 import com.fr33music.core.domain.model.OfflineAudioSource
+import com.fr33music.core.domain.model.SubtitleTrack
+import com.fr33music.core.domain.model.ThumbnailResolver
 import com.fr33music.core.domain.model.Track
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -121,13 +123,35 @@ class NewPipeStreamResolver(
                         track.durationMs
                     }
 
+                    val bestThumbUrl = runCatching {
+                        streamInfo.thumbnails
+                            .asSequence()
+                            .filter { ThumbnailResolver.isUsefulExternalThumbnailUrl(it.url) }
+                            .maxByOrNull { it.width.coerceAtLeast(0) * it.height.coerceAtLeast(0) }
+                            ?.url
+                    }.getOrNull()
+
+                    val subtitleTracks = runCatching {
+                        streamInfo.subtitles.orEmpty().mapNotNull { sub ->
+                            val url = sub.content?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                            SubtitleTrack(
+                                languageTag = sub.languageTag.orEmpty(),
+                                displayName = sub.displayLanguageName.orEmpty(),
+                                url = url,
+                                format = sub.format?.name ?: "vtt"
+                            )
+                        }
+                    }.getOrDefault(emptyList())
+
                     val resolved = AudioStream(
                         url = bestCandidate.url,
                         headers = headers,
                         mime = bestCandidate.mime,
                         bitrateKbps = bestCandidate.bitrateKbps,
                         format = bestCandidate.format,
-                        durationMs = resolvedDuration
+                        durationMs = resolvedDuration,
+                        bestThumbnailUrl = bestThumbUrl,
+                        subtitleTracks = subtitleTracks
                     )
 
                     return@withContext Result.success(resolved)

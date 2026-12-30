@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -30,6 +31,16 @@ class MainActivity : ComponentActivity() {
                 MainScreen()
             }
         }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        Log.d("Fr33Playback", "MainActivity.onStop (isFinishing=$isFinishing, isChangingConfigurations=$isChangingConfigurations)")
+    }
+
+    override fun onDestroy() {
+        Log.d("Fr33Playback", "MainActivity.onDestroy (isFinishing=$isFinishing)")
+        super.onDestroy()
     }
 
     private fun askNotificationPermission() {

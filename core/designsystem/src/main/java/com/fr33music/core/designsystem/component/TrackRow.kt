@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.RadioButtonUnchecked
@@ -19,12 +20,14 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.fr33music.core.designsystem.theme.ColorPrimary
 import com.fr33music.core.designsystem.theme.ColorTextPrimary
 import com.fr33music.core.designsystem.theme.ColorTextSecondary
+import com.fr33music.core.designsystem.theme.Fr33Radius
 import com.fr33music.core.designsystem.theme.Fr33Spacing
 import com.fr33music.core.designsystem.theme.Fr33Typography
 import com.fr33music.core.domain.model.Track
@@ -54,9 +57,11 @@ fun TrackRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
+            .padding(horizontal = Fr33Spacing.small, vertical = 2.dp)
+            .clip(RoundedCornerShape(Fr33Radius.medium))
             .background(bgColor)
             .then(clickModifier)
-            .padding(horizontal = Fr33Spacing.large, vertical = Fr33Spacing.small),
+            .padding(horizontal = Fr33Spacing.small, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         if (isSelectionMode) {
@@ -64,7 +69,7 @@ fun TrackRow(
                 imageVector = if (isSelected) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
                 contentDescription = if (isSelected) "Seleccionado" else "No seleccionado",
                 tint = if (isSelected) ColorPrimary else ColorTextSecondary,
-                modifier = Modifier.size(24.dp)
+                modifier = Modifier.size(22.dp)
             )
             Spacer(modifier = Modifier.width(Fr33Spacing.medium))
         }
@@ -73,7 +78,8 @@ fun TrackRow(
             thumbnailUrl = track.thumbnailUrl,
             trackId = track.trackId,
             contentDescription = track.title,
-            size = 56.dp
+            size = 52.dp,
+            shapeRadius = 10.dp
         )
 
         Spacer(modifier = Modifier.width(Fr33Spacing.medium))
