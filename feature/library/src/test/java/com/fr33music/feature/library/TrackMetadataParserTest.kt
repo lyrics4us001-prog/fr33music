@@ -154,4 +154,57 @@ class TrackMetadataParserTest {
         assertEquals("Song Name (Reverse)", title)
         assertEquals("Main Artist", artist)
     }
+
+    @Test
+    fun parse_marc_anthony_audio_parentheses_removed() {
+        val (title1, artist1) = TrackMetadataParser.parse(
+            rawTitle = "Qué Precio Tiene el Cielo (Audio)",
+            rawArtist = "Marc Anthony"
+        )
+        assertEquals("Qué Precio Tiene el Cielo", title1)
+        assertEquals("Marc Anthony", artist1)
+
+        val (title2, artist2) = TrackMetadataParser.parse(
+            rawTitle = "Tu Amor Me Hace Bien (Audio)",
+            rawArtist = "Marc Anthony"
+        )
+        assertEquals("Tu Amor Me Hace Bien", title2)
+        assertEquals("Marc Anthony", artist2)
+    }
+
+    @Test
+    fun parse_video_oficial_and_letra_en_espanol_removed() {
+        val (title, _) = TrackMetadataParser.parse(
+            rawTitle = "Song Name (Video Oficial) (Letra en Español)",
+            rawArtist = "Artist"
+        )
+        assertEquals("Song Name", title)
+    }
+
+    @Test
+    fun parse_subtitulado_al_espanol_and_trailing_video_removed() {
+        val (title, _) = TrackMetadataParser.parse(
+            rawTitle = "Song Name (Subtitulado al Español) - Video",
+            rawArtist = "Artist"
+        )
+        assertEquals("Song Name", title)
+    }
+
+    @Test
+    fun parse_sub_espanol_preserves_slowed_reverb() {
+        val (title, _) = TrackMetadataParser.parse(
+            rawTitle = "Song Name (Sub. Español) (Slowed + Reverb)",
+            rawArtist = "Artist"
+        )
+        assertEquals("Song Name (Slowed + Reverb)", title)
+    }
+
+    @Test
+    fun parse_unparenthesized_ft_guest_with_video_removed() {
+        val (title, _) = TrackMetadataParser.parse(
+            rawTitle = "Song Name ft. Guest (Video)",
+            rawArtist = "Artist"
+        )
+        assertEquals("Song Name (ft. Guest)", title)
+    }
 }

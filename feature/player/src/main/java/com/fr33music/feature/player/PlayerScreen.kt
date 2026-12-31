@@ -222,36 +222,39 @@ fun PlayerScreen(
                 }
             }
     ) {
-        val coverHeight = (maxHeight * 0.50f).coerceIn(260.dp, 420.dp)
-
         Column(
             modifier = Modifier.fillMaxSize(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            PlayerCoverHeader(
-                trackId = stableTrackId,
-                thumbnailUrl = stableThumbnailUrl,
-                title = track?.title,
-                coverColors = coverColors,
-                coverHeight = coverHeight,
-                isLoadingProvider = { uiState.isLoading },
-                hasTrack = track != null,
-                onCollapse = {
-                    Log.d("Fr33Playback", "Botón minimizar PlayerScreen")
-                    onCollapse()
-                },
-                onShare = { showShareSheet = true },
-                onAddToPlaylist = { showAddToPlaylistDialog = true }
-            )
+            BoxWithConstraints(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                PlayerCoverHeader(
+                    trackId = stableTrackId,
+                    thumbnailUrl = stableThumbnailUrl,
+                    title = track?.title,
+                    coverColors = coverColors,
+                    coverHeight = maxHeight,
+                    isLoadingProvider = { uiState.isLoading },
+                    hasTrack = track != null,
+                    onCollapse = {
+                        Log.d("Fr33Playback", "Botón minimizar PlayerScreen")
+                        onCollapse()
+                    },
+                    onShare = { showShareSheet = true },
+                    onAddToPlaylist = { showAddToPlaylistDialog = true }
+                )
+            }
 
-            // Bloque inferior de información, progreso, controles y preview de karaoke
+            // Bloque inferior de información, progreso, controles y preview de karaoke anclado al fondo con alturas fijas
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f)
                     .padding(horizontal = Fr33Spacing.large)
-                    .padding(bottom = Fr33Spacing.medium),
-                verticalArrangement = Arrangement.SpaceBetween
+                    .padding(top = 8.dp, bottom = Fr33Spacing.medium),
+                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Bottom)
             ) {
                 val isDownloaded = downloadState is DownloadState.Completed || uiState.isDownloaded
                 val isDownloading = downloadState is DownloadState.Downloading || downloadState is DownloadState.Queued
@@ -1955,6 +1958,7 @@ private fun KaraokePreviewCard(
         border = BorderStroke(1.dp, ColorGlassBorder),
         modifier = Modifier
             .fillMaxWidth()
+            .height(106.dp)
             .offset { IntOffset(0, previewDragOffsetY.roundToInt().coerceIn(-48, 0)) }
             .pointerInput(trackId) {
                 var totalDrag = 0f
@@ -1991,10 +1995,9 @@ private fun KaraokePreviewCard(
 
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 104.dp)
+                    .fillMaxSize()
                     .clipToBounds()
-                    .padding(horizontal = Fr33Spacing.large, vertical = Fr33Spacing.medium),
+                    .padding(horizontal = Fr33Spacing.large, vertical = 12.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 AnimatedContent(
@@ -2038,7 +2041,8 @@ private fun KaraokePreviewCard(
                                 ),
                                 color = ColorTextPrimary,
                                 softWrap = true,
-                                maxLines = 3
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         if (!nextLine1.isNullOrBlank()) {
@@ -2047,7 +2051,7 @@ private fun KaraokePreviewCard(
                                 style = Fr33Typography.bodySmall.copy(lineHeight = 17.sp),
                                 color = Color.White.copy(alpha = 0.48f),
                                 softWrap = true,
-                                maxLines = 2,
+                                maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -2057,7 +2061,7 @@ private fun KaraokePreviewCard(
                                 style = Fr33Typography.bodySmall.copy(lineHeight = 17.sp),
                                 color = Color.White.copy(alpha = 0.28f),
                                 softWrap = true,
-                                maxLines = 2,
+                                maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -2065,32 +2069,37 @@ private fun KaraokePreviewCard(
                 }
             }
         } else {
-            Row(
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = Fr33Spacing.large, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                    .fillMaxSize()
+                    .padding(horizontal = Fr33Spacing.large),
+                contentAlignment = Alignment.Center
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.Article,
-                        contentDescription = null,
-                        tint = ColorTextArtist,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(Fr33Spacing.small))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.Article,
+                            contentDescription = null,
+                            tint = ColorTextArtist,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(Fr33Spacing.small))
+                        Text(
+                            text = "Letras & Karaoke",
+                            style = Fr33Typography.labelLarge,
+                            color = ColorTextPrimary
+                        )
+                    }
                     Text(
-                        text = "Letras & Karaoke",
-                        style = Fr33Typography.labelLarge,
-                        color = ColorTextPrimary
+                        text = "Abrir",
+                        style = Fr33Typography.labelSmall,
+                        color = ColorTextSecondary
                     )
                 }
-                Text(
-                    text = "Abrir",
-                    style = Fr33Typography.labelSmall,
-                    color = ColorTextSecondary
-                )
             }
         }
     }

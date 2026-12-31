@@ -124,6 +124,7 @@ fun LibraryScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val confirmBeforeDelete by viewModel.confirmBeforeDelete.collectAsStateWithLifecycle()
+    val artistQuickActionAddToPlaylist by viewModel.artistQuickActionAddToPlaylist.collectAsStateWithLifecycle()
 
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var playlistToDeleteConfirm by remember { mutableStateOf<Pair<Long, String>?>(null) }
@@ -533,6 +534,8 @@ fun LibraryScreen(
                             onPlayTrack = { track, list -> viewModel.playFromList(track, list) },
                             onPlayAll = { tracks -> viewModel.playAll(tracks) },
                             onDownloadAll = onDownloadAll,
+                            onAddAllToPlaylist = { list -> bulkTracksForPlaylistDialog = list },
+                            artistQuickActionAddToPlaylist = artistQuickActionAddToPlaylist,
                             onToggleSave = { track, isSaved -> viewModel.toggleSave(track, isSaved) },
                             onDeleteDownload = { trackId -> viewModel.deleteDownload(trackId) },
                             onAddToPlaylist = { track -> songForPlaylistDialog = track },
@@ -2512,15 +2515,25 @@ private fun PlaylistDetailView(
                         onLongClick = { onToggleSelection(domain) },
                         trailingContent = if (isSelectionMode) null else {
                             {
-                                TrackKebabMenu(
-                                    isSaved = trackEntity.isSaved,
-                                    onToggleSave = { onToggleSave(domain, trackEntity.isSaved) },
-                                    onRename = { onRename(domain) },
-                                    onDelete = { onDeleteDownload(trackEntity.id) },
-                                    onAddToPlaylist = { onAddToPlaylist(domain) },
-                                    addToPlaylistLabel = "Añadir a otra Playlist",
-                                    onRemoveFromPlaylist = { onRemoveFromPlaylist(trackEntity.id) }
-                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(onClick = { onRemoveFromPlaylist(trackEntity.id) }) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "Quitar de esta Playlist",
+                                            tint = androidx.compose.ui.graphics.Color(0xFFFF2338).copy(alpha = 0.85f),
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    TrackKebabMenu(
+                                        isSaved = trackEntity.isSaved,
+                                        onToggleSave = { onToggleSave(domain, trackEntity.isSaved) },
+                                        onRename = { onRename(domain) },
+                                        onDelete = { onDeleteDownload(trackEntity.id) },
+                                        onAddToPlaylist = { onAddToPlaylist(domain) },
+                                        addToPlaylistLabel = "Añadir a otra Playlist",
+                                        onRemoveFromPlaylist = { onRemoveFromPlaylist(trackEntity.id) }
+                                    )
+                                }
                             }
                         }
                     )
@@ -2824,6 +2837,8 @@ private fun ArtistDetailView(
     onPlayTrack: (Track, List<Track>) -> Unit,
     onPlayAll: (List<Track>) -> Unit,
     onDownloadAll: (List<Track>) -> Unit = {},
+    onAddAllToPlaylist: (List<Track>) -> Unit = {},
+    artistQuickActionAddToPlaylist: Boolean = true,
     onToggleSave: (Track, Boolean) -> Unit,
     onDeleteDownload: (String) -> Unit,
     onAddToPlaylist: (Track) -> Unit,
@@ -2898,7 +2913,7 @@ private fun ArtistDetailView(
                 overflow = TextOverflow.Ellipsis
             )
 
-            // Icono de búsqueda (Lupa) colocado justo a la izquierda de los 3 puntitos
+            // Icono de búsqueda (Lupa)
             IconButton(onClick = {
                 isSearchVisible = !isSearchVisible
                 if (!isSearchVisible) {
@@ -2909,6 +2924,15 @@ private fun ArtistDetailView(
                     imageVector = Icons.Default.Search,
                     contentDescription = "Buscar canciones",
                     tint = if (isSearchVisible) ColorPrimary else ColorTextPrimary
+                )
+            }
+
+            // Icono directo para Organizar entre la lupa y los 3 puntitos
+            IconButton(onClick = { showSortDialog = true }) {
+                Icon(
+                    imageVector = Icons.Default.FilterList,
+                    contentDescription = "Organizar",
+                    tint = ColorTextPrimary
                 )
             }
 
@@ -2942,6 +2966,20 @@ private fun ArtistDetailView(
                                 onDownloadAll(domainTracks)
                             }
                         )
+                        DropdownMenuItem(
+                            text = { Text("Añadir todo a una playlist", color = ColorTextPrimary) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.PlaylistAdd,
+                                    contentDescription = null,
+                                    tint = ColorPrimary
+                                )
+                            },
+                            onClick = {
+                                showTopMenu = false
+                                onAddAllToPlaylist(domainTracks)
+                            }
+                        )
                     }
 
                     if (tracks.isNotEmpty()) {
@@ -2960,21 +2998,6 @@ private fun ArtistDetailView(
                             }
                         )
                     }
-
-                    DropdownMenuItem(
-                        text = { Text("Organizar", color = ColorTextPrimary) },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Default.FilterList,
-                                contentDescription = null,
-                                tint = ColorTextSecondary
-                            )
-                        },
-                        onClick = {
-                            showTopMenu = false
-                            showSortDialog = true
-                        }
-                    )
 
                     if (tracks.isNotEmpty()) {
                         DropdownMenuItem(
@@ -3110,18 +3133,35 @@ private fun ArtistDetailView(
                         trailingContent = if (isSelectionMode) null else {
                             {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
-                                    IconButton(onClick = { onToggleSave(domain, trackEntity.isSaved) }) {
-                                        Icon(
-                                            imageVector = if (trackEntity.isSaved) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                                            contentDescription = if (trackEntity.isSaved) "Quitar de favoritos" else "Guardar en favoritos",
-                                            tint = if (trackEntity.isSaved) ColorPrimary else ColorTextTertiary
+                                    if (artistQuickActionAddToPlaylist) {
+                                        IconButton(onClick = { onAddToPlaylist(domain) }) {
+                                            Icon(
+                                                imageVector = Icons.Default.PlaylistAdd,
+                                                contentDescription = "Añadir a playlist",
+                                                tint = ColorTextSecondary
+                                            )
+                                        }
+                                        TrackKebabMenu(
+                                            isSaved = trackEntity.isSaved,
+                                            onToggleSave = { onToggleSave(domain, trackEntity.isSaved) },
+                                            onRename = { onRename(domain) },
+                                            onDelete = { onDeleteDownload(trackEntity.id) },
+                                            onAddToPlaylist = null
+                                        )
+                                    } else {
+                                        IconButton(onClick = { onToggleSave(domain, trackEntity.isSaved) }) {
+                                            Icon(
+                                                imageVector = if (trackEntity.isSaved) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                                contentDescription = if (trackEntity.isSaved) "Quitar de favoritos" else "Guardar en favoritos",
+                                                tint = if (trackEntity.isSaved) ColorPrimary else ColorTextTertiary
+                                            )
+                                        }
+                                        TrackKebabMenu(
+                                            onRename = { onRename(domain) },
+                                            onDelete = { onDeleteDownload(trackEntity.id) },
+                                            onAddToPlaylist = { onAddToPlaylist(domain) }
                                         )
                                     }
-                                    TrackKebabMenu(
-                                        onRename = { onRename(domain) },
-                                        onDelete = { onDeleteDownload(trackEntity.id) },
-                                        onAddToPlaylist = { onAddToPlaylist(domain) }
-                                    )
                                 }
                             }
                         }

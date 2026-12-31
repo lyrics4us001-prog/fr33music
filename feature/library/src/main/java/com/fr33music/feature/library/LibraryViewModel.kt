@@ -91,8 +91,11 @@ class LibraryViewModel @Inject constructor(
     private val libraryRepository: LibraryRepository,
     private val streamResolver: StreamResolver,
     private val settingsDataStore: SettingsDataStore,
-    private val mobileDataWarningManager: MobileDataWarningManager
+    val mobileDataWarningManager: MobileDataWarningManager
 ) : ViewModel() {
+
+    val artistQuickActionAddToPlaylist: StateFlow<Boolean> = settingsDataStore.artistQuickActionAddToPlaylist
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
     val confirmBeforeDelete: StateFlow<Boolean> = settingsDataStore.confirmBeforeDelete
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
@@ -549,6 +552,9 @@ class LibraryViewModel @Inject constructor(
                 val (cleanTitle, cleanArtist) = TrackMetadataParser.parse(track.title, track.artistName)
                 if (cleanTitle != track.title || cleanArtist != track.artistName) {
                     libraryRepository.updateTrackMetadata(track.id, cleanTitle, cleanArtist)
+                    withContext(Dispatchers.Main) {
+                        playerRepository.updateTrackMetadata(track.id, cleanTitle, cleanArtist)
+                    }
                     updated++
                 }
             }
@@ -561,6 +567,7 @@ class LibraryViewModel @Inject constructor(
     fun updateTrackMetadata(trackId: String, title: String, artistName: String) {
         viewModelScope.launch {
             libraryRepository.updateTrackMetadata(trackId, title, artistName)
+            playerRepository.updateTrackMetadata(trackId, title, artistName)
         }
     }
 

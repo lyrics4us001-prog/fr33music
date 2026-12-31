@@ -73,6 +73,9 @@ class SettingsViewModel @Inject constructor(
     val autoDownloadOnAdd: StateFlow<Boolean> = settingsDataStore.autoDownloadOnAdd
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
 
+    val artistQuickActionAddToPlaylist: StateFlow<Boolean> = settingsDataStore.artistQuickActionAddToPlaylist
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), true)
+
     val translationMode: StateFlow<String> = settingsDataStore.translationMode
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), SettingsDataStore.TRANSLATION_MODE_STANDARD)
 
@@ -97,6 +100,12 @@ class SettingsViewModel @Inject constructor(
     fun setAutoDownloadOnAdd(enabled: Boolean) {
         viewModelScope.launch {
             settingsDataStore.setAutoDownloadOnAdd(enabled)
+        }
+    }
+
+    fun setArtistQuickActionAddToPlaylist(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsDataStore.setArtistQuickActionAddToPlaylist(enabled)
         }
     }
 

@@ -27,6 +27,7 @@ class SettingsDataStore @Inject constructor(
         private val KEY_WARN_ON_MOBILE_DATA = booleanPreferencesKey("warn_on_mobile_data")
         private val KEY_CONFIRM_BEFORE_DELETE = booleanPreferencesKey("confirm_before_delete")
         private val KEY_AUTO_DOWNLOAD_ON_ADD = booleanPreferencesKey("auto_download_on_add")
+        private val KEY_ARTIST_QUICK_ACTION_ADD_TO_PLAYLIST = booleanPreferencesKey("artist_quick_action_add_to_playlist")
         private val KEY_TRANSLATION_MODE = stringPreferencesKey("lyrics_translation_mode")
         private val KEY_TRANSLATION_API_KEY = stringPreferencesKey("lyrics_translation_api_key")
         private val KEY_GENIUS_API_TOKEN = stringPreferencesKey("genius_api_token")
@@ -82,6 +83,18 @@ class SettingsDataStore @Inject constructor(
             prefs[KEY_AUTO_DOWNLOAD_ON_ADD] ?: true
         }
 
+    val artistQuickActionAddToPlaylist: Flow<Boolean> = context.settingsDataStore.data
+        .catch { exception ->
+            if (exception is IOException) {
+                emit(emptyPreferences())
+            } else {
+                throw exception
+            }
+        }
+        .map { prefs ->
+            prefs[KEY_ARTIST_QUICK_ACTION_ADD_TO_PLAYLIST] ?: true
+        }
+
     val translationMode: Flow<String> = context.settingsDataStore.data
         .catch { exception ->
             if (exception is IOException) emit(emptyPreferences()) else throw exception
@@ -127,6 +140,12 @@ class SettingsDataStore @Inject constructor(
     suspend fun setAutoDownloadOnAdd(enabled: Boolean) {
         context.settingsDataStore.edit { prefs ->
             prefs[KEY_AUTO_DOWNLOAD_ON_ADD] = enabled
+        }
+    }
+
+    suspend fun setArtistQuickActionAddToPlaylist(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[KEY_ARTIST_QUICK_ACTION_ADD_TO_PLAYLIST] = enabled
         }
     }
 

@@ -830,6 +830,24 @@ class PlayerRepositoryImpl @Inject constructor(
         }
     }
 
+    override fun updateTrackMetadata(trackId: String, title: String, artistName: String) {
+        if (trackId.isBlank()) return
+        val cleanTitle = title.trim()
+        val cleanArtist = artistName.trim()
+        originalQueue = originalQueue.map {
+            if (it.trackId == trackId) it.copy(title = cleanTitle, artistName = cleanArtist) else it
+        }
+        activeQueue = activeQueue.map {
+            if (it.trackId == trackId) it.copy(title = cleanTitle, artistName = cleanArtist) else it
+        }
+        _playbackState.update { state ->
+            val updatedQueue = state.queue.map {
+                if (it.trackId == trackId) it.copy(title = cleanTitle, artistName = cleanArtist) else it
+            }
+            state.copy(queue = updatedQueue)
+        }
+    }
+
     private fun ensureServiceRunning() {
         if (Fr33MusicPlayerService.isRunning) return
         try {

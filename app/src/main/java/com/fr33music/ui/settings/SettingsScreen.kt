@@ -85,6 +85,7 @@ fun SettingsScreen(
     val warnOnMobileData by viewModel.warnOnMobileData.collectAsStateWithLifecycle()
     val confirmBeforeDelete by viewModel.confirmBeforeDelete.collectAsStateWithLifecycle()
     val autoDownloadOnAdd by viewModel.autoDownloadOnAdd.collectAsStateWithLifecycle()
+    val artistQuickActionAddToPlaylist by viewModel.artistQuickActionAddToPlaylist.collectAsStateWithLifecycle()
     val translationMode by viewModel.translationMode.collectAsStateWithLifecycle()
     val translationApiKey by viewModel.translationApiKey.collectAsStateWithLifecycle()
     val geniusApiToken by viewModel.geniusApiToken.collectAsStateWithLifecycle()
@@ -205,6 +206,13 @@ fun SettingsScreen(
                     subtitle = "Descarga en segundo plano las canciones nuevas cuando las marcas con corazón o las agregas a una playlist",
                     checked = autoDownloadOnAdd,
                     onCheckedChange = viewModel::setAutoDownloadOnAdd
+                )
+                HorizontalDivider(color = ColorDivider, thickness = 0.5.dp)
+                SettingsSwitchRow(
+                    title = "Botón rápido en Artistas: Añadir a playlist",
+                    subtitle = "Activado: muestra Añadir a playlist. Desactivado: muestra el corazón de Favoritos. Solo aplica dentro de Artistas",
+                    checked = artistQuickActionAddToPlaylist,
+                    onCheckedChange = viewModel::setArtistQuickActionAddToPlaylist
                 )
             }
         }

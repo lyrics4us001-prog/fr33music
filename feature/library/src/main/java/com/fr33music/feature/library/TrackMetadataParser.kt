@@ -10,13 +10,16 @@ object TrackMetadataParser {
     private val DIACRITICS_REGEX = Regex("\\p{M}+")
     private val SEPARATOR_SPLIT_REGEX = Regex("\\s+[-–—|:]\\s+")
     private val FEAT_REGEX = Regex("(?i)\\b(feat\\.?|ft\\.?|featuring|con)\\b")
-    private val CON_LETRAS_REGEX = Regex("(?i)\\b(video\\s+con\\s+letras?|con\\s+letras?)\\b")
+    private val CON_LETRAS_REGEX = Regex("(?i)\\b(video\\s+con\\s+letras?|con\\s+letras?|en\\s+espanol|subtitulad[oa]s?|sub\\.?\\s*esp(?:anol)?|spanish\\s+sub|traducid[oa])\\b")
     private val BRACKET_REGEX = Regex("([\\[\\(【\\{])([^\\]\\)】\\}]*)([\\]\\)】\\}])")
     private val EMPTY_BRACKETS_REGEX = Regex("(\\[\\s*\\]|\\(\\s*\\)|【\\s*】|\\{\\s*\\})")
     private val WHITESPACE_REGEX = Regex("\\s+")
 
     // Frases promocionales ordenadas de más larga a más corta (comparación sin tildes ni mayúsculas)
     private val PROMO_PHRASES = listOf(
+        "subtitulado al espanol",
+        "subtitulado en espanol",
+        "traducida al espanol",
         "official music video",
         "official lyric video",
         "video clip oficial",
@@ -24,10 +27,15 @@ object TrackMetadataParser {
         "video con letras",
         "video con letra",
         "official visualizer",
+        "letra en espanol",
+        "lyrics en espanol",
+        "spanish lyrics",
         "official video",
         "official audio",
         "video original",
+        "original video",
         "audio original",
+        "original audio",
         "video oficial",
         "oficial video",
         "audio oficial",
@@ -41,13 +49,31 @@ object TrackMetadataParser {
         "videoclip",
         "full audio",
         "audio completo",
+        "hd audio",
+        "hq audio",
+        "audio hd",
+        "audio hq",
         "letra oficial",
+        "sub. espanol",
+        "sub espanol",
+        "subs espanol",
+        "spanish sub",
+        "subtitulados",
+        "subtitulada",
+        "subtitulado",
+        "subtitulos",
+        "subtitulo",
+        "traduccion",
+        "traducida",
+        "en espanol",
         "con letras",
         "con letra",
+        "sub esp",
+        "esp sub",
         "version oficial",
         "version original",
-        "remastered",
         "remasterizado",
+        "remastered",
         "remaster",
         "visualizer",
         "visualizador",
@@ -59,12 +85,15 @@ object TrackMetadataParser {
         "lyric",
         "letras",
         "letra",
+        "subs",
         "uhd",
         "4k",
         "hd",
         "hq",
         "explicit",
         "clean",
+        "audio",
+        "video",
         "topic",
         "vevo",
         "oficial",
@@ -138,20 +167,23 @@ object TrackMetadataParser {
 
     private fun removePromoPhrases(input: String): String {
         var current = input
-        for (phrase in PROMO_PHRASES) {
-            // Reemplazar buscando sobre la versión sin tildes usando rangos en el texto original
-            while (true) {
-                val norm = stripDiacritics(current)
-                val pattern = Regex("(?i)\\b${Regex.escape(phrase)}\\b")
-                val match = pattern.find(norm) ?: break
-                if (norm.length == current.length) {
-                    current = current.removeRange(match.range)
-                } else {
-                    current = norm.removeRange(match.range)
+        do {
+            val prev = current
+            for (phrase in PROMO_PHRASES) {
+                while (true) {
+                    val norm = stripDiacritics(current)
+                    val pattern = Regex("(?i)\\b${Regex.escape(phrase)}\\b")
+                    val match = pattern.find(norm) ?: break
+                    current = if (norm.length == current.length) {
+                        current.removeRange(match.range)
+                    } else {
+                        norm.removeRange(match.range)
+                    }
+                    current = current.replace(WHITESPACE_REGEX, " ").trim()
                 }
-                current = current.replace(WHITESPACE_REGEX, " ").trim()
             }
-        }
+            current = current.trim(' ', '-', '–', '—', '|', ':')
+        } while (current != prev && current.isNotBlank())
         return current
     }
 
@@ -300,6 +332,9 @@ object TrackMetadataParser {
         if (hasValidArtist) {
             title = stripArtistWithoutSeparator(title, artist)
         }
+
+        // Segunda pasada para limpiar cualquier etiqueta residual tras quitar separadores/artista
+        title = removePromoPhrases(title)
 
         // Limpieza final de signos marginales y espacios
         title = title.replace(WHITESPACE_REGEX, " ")
